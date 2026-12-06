@@ -34,6 +34,8 @@
 # Documentation
 - Follow [Documentation ownership](../CODING_STANDARDS.md#documentation-ownership)
 	for function/method docstrings and related inline comments.
+- Reference code in documentation by fully qualified symbol name, never by
+	source line number (`#L123` anchors, `file.py:123`); see the same section.
 
 # Running scripts
 - Use `python3` to run Python scripts

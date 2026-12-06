@@ -148,6 +148,8 @@ or serialized), verify each item before presenting the code:
 
 - Follow [Documentation ownership](CODING_STANDARDS.md#documentation-ownership)
   for function/method docstrings and related inline comments.
+- Reference code in documentation by fully qualified symbol name, never by
+  source line number (`#L123` anchors, `file.py:123`); see the same section.
 - **`log.critical` before every `raise`**: include function
   name and the triggering value; applies whether the
   exception exits the script or propagates to a caller.

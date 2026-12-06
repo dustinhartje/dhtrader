@@ -186,6 +186,15 @@ must follow the same editing rule.
 - When another helper or document owns detailed rules, reference that
   authoritative source instead of duplicating its policies. Describing
   delegation is appropriate; restating independently maintained rules is not.
+- Reference code from documentation by fully qualified symbol name in backticks
+  (for example `dhtrader.dhcommon.TF_TH_MAP` or
+  `dhtrader.dhtypes.Trade.candle_update()`), optionally with a link to the file
+  path without a line anchor. Never link to or cite source line numbers (`#L123`
+  anchors, `file.py:123`): they change with almost every edit and silently point
+  at the wrong code. Do not copy values a symbol already owns (lists, defaults,
+  formats); name the symbol instead. When a symbol is renamed or moved, search
+  the documentation in both repositories for its old name and update every
+  reference.
 - Apply the same ownership principle to related inline comments. Keep useful
   local contracts and intent rather than removing documentation indiscriminately.
 
