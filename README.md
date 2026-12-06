@@ -21,7 +21,20 @@ digging into ideas without the bias inherent towards particular techniques or
 ideas built into popular systems, in which anything that works is likely to get
 arbitraged out quickly.
 
-See [docs index](/docs/index.html) for class details
+See [docs index](docs/index.html) for class details
+
+Prose documentation for behavior that is not obvious from the class listings:
+
+- [Market time and market data](docs/market_time_and_data.md): datetime strings,
+  timeframes and trading hours, canonical session keys, symbols, market-hours
+  eras, candles, charts and events.
+- [Indicators](docs/indicators.md): indicator identity (`ind_id`), datapoint and
+  lookahead rules, lookups, warm-up and storage.
+- [Trades, TradeSeries and Backtests](docs/trades_and_backtests.md): how a Trade
+  exits, what TradeSeries and the Backtest base class own, and how they are
+  written to and read from storage.
+- [ES market era analysis](docs/es_market_era_analysis.md): how the market-hours
+  eras were derived.
 
 ## Datetime assumptions
 

@@ -3403,7 +3403,11 @@ class Trade():
                 * contracts * self.symbol.leverage_ratio)
 
     def duration(self):
-        """Return a timedelta for this Trade's duration (open_dt to close_dt).
+        """Return this Trade's duration in seconds (open_dt to close_dt).
+
+        The value is the integer difference of the close and open epochs, so
+        it is negative if close_dt precedes open_dt. Returns None while the
+        Trade is still open.
         """
         if self.is_open:
             return None
