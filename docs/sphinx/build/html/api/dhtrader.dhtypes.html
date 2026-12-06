@@ -1765,7 +1765,10 @@ balances.</p>
 <dl class="py method">
 <dt class="sig sig-object py" id="dhtrader.dhtypes.Trade.duration">
 <span class="sig-name descname"><span class="pre">duration</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="reference internal" href="../_modules/dhtrader/dhtypes.html#Trade.duration"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#dhtrader.dhtypes.Trade.duration" title="Permalink to this definition">¶</a></dt>
-<dd><p>Return a timedelta for this Trade’s duration (open_dt to close_dt).</p>
+<dd><p>Return this Trade’s duration in seconds (open_dt to close_dt).</p>
+<p>The value is the integer difference of the close and open epochs, so
+it is negative if close_dt precedes open_dt. Returns None while the
+Trade is still open.</p>
 </dd></dl>
 
 </dd></dl>

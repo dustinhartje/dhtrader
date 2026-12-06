@@ -3438,7 +3438,11 @@
                 <span class="o">*</span> <span class="n">contracts</span> <span class="o">*</span> <span class="bp">self</span><span class="o">.</span><span class="n">symbol</span><span class="o">.</span><span class="n">leverage_ratio</span><span class="p">)</span></div>
 
 <div class="viewcode-block" id="Trade.duration"><a class="viewcode-back" href="../../api/dhtrader.dhtypes.html#dhtrader.dhtypes.Trade.duration">[docs]</a>    <span class="k">def</span><span class="w"> </span><span class="nf">duration</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
-<span class="w">        </span><span class="sd">&quot;&quot;&quot;Return a timedelta for this Trade&#39;s duration (open_dt to close_dt).</span>
+<span class="w">        </span><span class="sd">&quot;&quot;&quot;Return this Trade&#39;s duration in seconds (open_dt to close_dt).</span>
+
+<span class="sd">        The value is the integer difference of the close and open epochs, so</span>
+<span class="sd">        it is negative if close_dt precedes open_dt. Returns None while the</span>
+<span class="sd">        Trade is still open.</span>
 <span class="sd">        &quot;&quot;&quot;</span>
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_open</span><span class="p">:</span>
             <span class="k">return</span> <span class="kc">None</span>
