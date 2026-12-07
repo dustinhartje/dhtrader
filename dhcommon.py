@@ -399,7 +399,13 @@ def dt_as_dt(d):
 
     # First attempt to match the standard canonical format
     if DT_STR_CANONICAL_REGEX.fullmatch(d):
-        return dt.strptime(d, DT_STR_FORMAT)
+        # fromisoformat is far faster than strptime for this hot path.  It
+        # rejects some inputs strptime accepts (such as non-ASCII digits), so
+        # fall back to strptime to keep results and errors identical.
+        try:
+            return dt.fromisoformat(d)
+        except ValueError:
+            return dt.strptime(d, DT_STR_FORMAT)
 
     # If that fails, attempt to match the more flexible format which may
     # exclude leading zeroes in single digit values or reduce years to 2 digits

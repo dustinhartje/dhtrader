@@ -336,6 +336,39 @@ def test_dt_as_dt():
         dt_as_dt(12345)
 
 
+@pytest.mark.parametrize("text", [
+    "2024-02-29 00:00:00",
+    "2025-01-01 00:00:00",
+    "2025-03-09 02:30:00",
+    "2025-12-31 23:59:59",
+    "0001-01-01 00:00:00",
+    "9999-12-31 23:59:59",
+    # Non-ASCII digits are accepted by strptime but not fromisoformat
+    "\u0662\u0660\u0662\u0665-01-01 00:00:00",
+])
+def test_dt_as_dt_canonical_string_matches_strptime(text):
+    """Canonical strings parse exactly as strptime did, including edge cases.
+
+    This confirms the switch from strptime to fromisoformat in dt_as_dt for
+    performance does not change the parsing behavior for canonical strings.
+    """
+    assert dt_as_dt(text) == datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+
+
+@pytest.mark.parametrize("text", [
+    "2025-02-30 00:00:00",
+    "2025-13-01 00:00:00",
+    "2025-01-01 24:00:00",
+    "2025-01-01 00:60:00",
+    "2025-01-01 00:00:60",
+    "0000-01-01 00:00:00",
+])
+def test_dt_as_dt_canonical_shape_with_invalid_values_raises(text):
+    """Canonical-looking strings with impossible values raise ValueError."""
+    with pytest.raises(ValueError):
+        dt_as_dt(text)
+
+
 @pytest.mark.suppress_stdout
 def test_dt_as_str():
     """Verify dt_as_str converts various inputs to canonical string or None."""
