@@ -743,6 +743,7 @@ def next_candle_start(dt,
                       symbol,
                       timeframe: str = "1m",
                       events: list = None,
+                      context: dict = None,
                       ):
     """Return the next valid candle start datetime after dt.
 
@@ -756,11 +757,26 @@ def next_candle_start(dt,
     closed at that exact time.  Buckets with no open minutes are skipped.
 
     symbol must be a Symbol-like object implementing market_is_open().
+
+    context is an optional Symbol.build_market_hours_context() result built
+    for the same trading_hours and events.  Intraday lookups use it while the
+    candidate start lies between its start_epoch and end_epoch, so callers
+    making many lookups avoid rebuilding closed ranges for each one.  A
+    candidate outside that range gets a context built for it, exactly as when
+    no context is passed, so results never depend on the passed context's
+    range.  It is not used for e1d, e1w, e1mo or e1y timeframes.
     """
     if isinstance(symbol, str):
         raise TypeError("symbol must be a Symbol object, not str")
     valid_trading_hours(trading_hours)
     check_tf_th_compatibility(tf=timeframe, th=trading_hours)
+    if context is not None and context["trading_hours"] != trading_hours:
+        log.critical(f"next_candle_start: context trading_hours="
+                     f"{context['trading_hours']} does not match "
+                     f"trading_hours={trading_hours}")
+        raise ValueError(
+            f"context trading_hours {context['trading_hours']} does not "
+            f"match trading_hours {trading_hours}")
     if timeframe in SESSION_KEY_TIMEFRAMES:
         return _next_session_key_with_open_minute(
             dt=dt,
@@ -776,8 +792,6 @@ def next_candle_start(dt,
         hasattr(symbol, "build_market_hours_context"),
         hasattr(symbol, "is_open_dt"),
     ])
-    context = None
-
     done = False
     while not done:
         next_dt = next_dt + min_delta
@@ -798,9 +812,12 @@ def next_candle_start(dt,
                          timeframe)
             raise ValueError(f"timeframe: {timeframe} not supported")
         if use_context:
-            # Reuse context for 14-day window, rebuilding when moved beyond end
+            # Reuse the context while next_dt stays inside its range;
+            # otherwise build a 14-day context starting at next_dt
+            next_epoch = dt_to_epoch(next_dt)
             if (context is None
-                    or dt_to_epoch(next_dt) > context["end_epoch"]):
+                    or next_epoch > context["end_epoch"]
+                    or next_epoch < context["start_epoch"]):
                 context = symbol.build_market_hours_context(
                     trading_hours=trading_hours,
                     events=events,

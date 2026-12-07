@@ -752,6 +752,107 @@ def test_next_candle_start_returns_closed_keys_for_open_buckets(
     assert result == datetime.fromisoformat(expected)
 
 
+@pytest.mark.parametrize(
+    ("timeframe", "trading_hours"),
+    [
+        ("1m", "eth"), ("5m", "eth"), ("15m", "eth"), ("e1h", "eth"),
+        ("1m", "rth"), ("5m", "rth"), ("15m", "rth"), ("r1h", "rth"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("context_start", "context_end"),
+    [
+        # Wide range covering every lookup below
+        ("2026-11-20 00:00:00", "2026-12-31 00:00:00"),
+        # Narrow range so later lookups fall outside and rebuild
+        ("2026-11-24 00:00:00", "2026-11-26 00:00:00"),
+        # Range entirely before the lookups
+        ("2026-11-01 00:00:00", "2026-11-05 00:00:00"),
+    ],
+)
+def test_next_candle_start_context_matches_fresh_lookup(
+    timeframe,
+    trading_hours,
+    context_start,
+    context_end,
+):
+    """A passed context never changes the result of a lookup.
+
+    Lookups cross a weekend, a Thanksgiving closure, an early close, a
+    multi-day closure and the daylight saving change, with the passed
+    context covering all, some or none of them.
+    """
+    symbol = Symbol(ticker="ES", name="ES", leverage_ratio=50,
+                    tick_size=0.25)
+    events = [
+        _closed_event(symbol, "2026-11-26 00:00:00", "2026-11-26 23:59:00"),
+        _closed_event(symbol, "2026-11-27 13:00:00", "2026-11-27 17:59:00"),
+        _closed_event(symbol, "2026-12-08 09:00:00", "2026-12-10 08:59:00"),
+    ]
+    context = symbol.build_market_hours_context(
+        trading_hours=trading_hours,
+        events=events,
+        start_dt=context_start,
+        end_dt=context_end,
+    )
+    start = datetime.fromisoformat("2026-11-22 12:00:00")
+    for step in range(0, 20 * 24 * 60, 97):
+        lookup_dt = start + timedelta(minutes=step)
+        expected = next_candle_start(dt=lookup_dt,
+                                     trading_hours=trading_hours,
+                                     symbol=symbol,
+                                     timeframe=timeframe,
+                                     events=events,
+                                     )
+        assert next_candle_start(dt=lookup_dt,
+                                 trading_hours=trading_hours,
+                                 symbol=symbol,
+                                 timeframe=timeframe,
+                                 events=events,
+                                 context=context,
+                                 ) == expected
+
+
+def test_next_candle_start_rejects_context_for_other_trading_hours():
+    """A context built for different trading hours is a caller error."""
+    symbol = Symbol(ticker="ES", name="ES", leverage_ratio=50,
+                    tick_size=0.25)
+    context = symbol.build_market_hours_context(
+        trading_hours="rth",
+        start_dt="2026-11-20 00:00:00",
+        end_dt="2026-11-30 00:00:00",
+    )
+    with pytest.raises(ValueError):
+        next_candle_start(dt="2026-11-23 10:00:00",
+                          trading_hours="eth",
+                          symbol=symbol,
+                          timeframe="5m",
+                          context=context,
+                          )
+
+
+def test_next_candle_start_reuses_context_inside_its_range(monkeypatch):
+    """A covering context is reused and no new context is built."""
+    symbol = Symbol(ticker="ES", name="ES", leverage_ratio=50,
+                    tick_size=0.25)
+    context = symbol.build_market_hours_context(
+        trading_hours="eth",
+        start_dt="2026-11-20 00:00:00",
+        end_dt="2026-12-31 00:00:00",
+    )
+
+    def _fail(*args, **kwargs):
+        raise AssertionError("context was rebuilt")
+
+    monkeypatch.setattr(symbol, "build_market_hours_context", _fail)
+    assert next_candle_start(dt="2026-11-23 10:00:00",
+                             trading_hours="eth",
+                             symbol=symbol,
+                             timeframe="5m",
+                             context=context,
+                             ) == datetime.fromisoformat("2026-11-23 10:05:00")
+
+
 def test_range_has_open_minute_ignores_sub_minute_gaps():
     """Second-level gaps between closures are not open candle minutes."""
     def epoch(value):
