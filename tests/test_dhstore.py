@@ -719,7 +719,8 @@ def test_Backtest_TradeSeries_and_Trade_integrity_checks(
     clear_storage_by_name(orphan_ts_name)
     clear_storage_by_name(orphan_trade_name)
 
-    # Confirm duplicate trades fail during Trade backtests_integrity check
+    # Confirm a Trade with an existing (ts_id, open_dt) replaces the stored
+    # Trade instead of producing a duplicate in the integrity check
     duplicate_name = f"{bt}_duplicate_fail"
     duplicate_trade_name = f"{bt}_duplicate_trade"
     cleanup_dhstore_storage(duplicate_name, duplicate_trade_name)
@@ -764,11 +765,9 @@ def test_Backtest_TradeSeries_and_Trade_integrity_checks(
     assert stored[0].open_dt == "2099-01-06 10:03:24"
     assert stored[0].close_dt == "2099-01-06 11:45:32"
     # Create a new Trade with a distinct uniq_id but the same ts_id and
-    # open_dt to produce a detectable duplicate in storage.  uniq_id must be
-    # distinct in storage so it is not a perfect clone but review_trades()
-    # only needs ts_id and open_dt to match to consider it a duplicate since
-    # it is only trying to confirm there are not two trades opening at the same
-    # time in the same TradeSeries, not checking for full equality.
+    # open_dt.  The Trade identity is (ts_id, open_dt), so it replaces the
+    # stored Trade instead of creating a duplicate that review_trades()
+    # would report.
     t_dupe = Trade(
         open_dt="2099-01-06 10:03:24", direction="long",
         close_dt="2099-01-06 11:45:32", timeframe="e1h",
@@ -779,11 +778,12 @@ def test_Backtest_TradeSeries_and_Trade_integrity_checks(
         ts_id=ts_fail.ts_id, bt_id=ts_fail.bt_id)
     store_trades([t_dupe])
     stored = get_trades_by_field(field="bt_id", values=bt)
-    assert len(stored) == 2
-    # Confirm integrity check now fails due to "duplicate" trade
+    assert len(stored) == 1
+    assert stored[0].uniq_id == t_dupe.uniq_id
+    assert stored[0].name == duplicate_trade_name
     r = review_trades(bt_id=bt, check_integrity=True, orphan_ok=[bt])
-    assert r["integrity"]["status"] == "ERRORS"
-    assert r["integrity"]["issues"] == ["1 duplicate trades found"]
+    assert r["integrity"]["status"] == "OK"
+    assert r["integrity"]["issues"] is None
     # Clean from storage and verify gone
     ts_fail.delete_from_storage(include_trades=True)
     stored = get_tradeseries_by_field(field="bt_id", value=bt)

@@ -1010,14 +1010,19 @@ def get_trades_by_field(field: str,
 def store_trades(trades: list,
                  collection: str,
                  ):
-    """Store one or more trades in mongo using bulk operations."""
+    """Store one or more trades in mongo using bulk operations.
+
+    A Trade is identified by (ts_id, open_dt); storing a Trade with an
+    identity that already exists replaces the stored Trade.
+    """
     c = db[collection]
 
     if not trades:
         return []
 
-    # Build upsert operations keyed on identity fields; handles both new
-    # inserts and idempotent updates without separate existence checks.
+    # Build upsert operations keyed on the Trade identity (ts_id, open_dt),
+    # matching the unique index exactly.  A Trade with the same identity
+    # replaces the stored one even when direction, name or version differ.
     operations = []
     for t in trades:
         if t.get("trade_id") is None or str(t.get("trade_id")).strip() == "":
@@ -1026,13 +1031,8 @@ def store_trades(trades: list,
                 f"`{t.get('trade_id')}`. Bind ts_id first."
             )
         filter_doc = {
-            "open_dt": t["open_dt"],
-            "direction": t["direction"],
-            "name": t["name"],
-            "version": t["version"],
-            "symbol": t["symbol"],
             "ts_id": t["ts_id"],
-            "bt_id": t["bt_id"],
+            "open_dt": t["open_dt"],
         }
         operations.append(ReplaceOne(filter_doc, t, upsert=True))
 

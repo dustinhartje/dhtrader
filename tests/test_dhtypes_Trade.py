@@ -1458,6 +1458,43 @@ def test_store_trades_rejects_missing_trade_id():
 
 @pytest.mark.storage
 @pytest.mark.suppress_stdout
+def test_store_trades_identity_is_ts_id_and_open_dt(cleanup_trade_storage):
+    """Trades with the same ts_id and open_dt replace each other.
+
+    Storage Usage: store_trades, get_trades_by_field.
+    """
+    name_a = "DELETEME-TEST-IDENTITY-A"
+    name_b = "DELETEME-TEST-IDENTITY-B"
+    ts_id = "DELETEME-TEST-IDENTITY-TS"
+    cleanup_trade_storage(name_a, name_b)
+    t1 = create_trade(open_dt="2099-01-04 10:00:00", name=name_a,
+                      ts_id=ts_id)
+    t2 = create_trade(open_dt="2099-01-04 11:00:00", name=name_a,
+                      ts_id=ts_id)
+    stored = store_trades([t1, t2])
+    # Return contract: one entry per confirmed Trade, in input order
+    assert [s["open_dt"] for s in stored] == [t1.open_dt, t2.open_dt]
+    assert len(get_trades_by_field(field="ts_id", values=ts_id)) == 2
+    # A different direction, name and version at the same identity replaces
+    # the stored Trade rather than adding a second one
+    t1_replace = create_trade(open_dt="2099-01-04 10:00:00",
+                              direction="short", name=name_b, ts_id=ts_id)
+    t1_replace.version = "9.9.9"
+    store_trades([t1_replace])
+    stored = get_trades_by_field(field="ts_id", values=ts_id)
+    assert len(stored) == 2
+    by_open = {s.open_dt: s for s in stored}
+    replaced = by_open["2099-01-04 10:00:00"]
+    assert replaced.name == name_b
+    assert replaced.direction == "short"
+    assert replaced.version == "9.9.9"
+    assert replaced.uniq_id == t1_replace.uniq_id
+    # The Trade at the other open_dt is untouched
+    assert by_open["2099-01-04 11:00:00"].uniq_id == t2.uniq_id
+
+
+@pytest.mark.storage
+@pytest.mark.suppress_stdout
 def test_delete_trades(cleanup_trade_storage):
     """Verify delete_trades() using Trade list.
 
