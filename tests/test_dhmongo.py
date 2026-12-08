@@ -169,6 +169,91 @@ def test_tradeseries_query_applies_optional_id_filter(
     cursor.limit.assert_called_once_with(0)
 
 
+@pytest.mark.parametrize(
+    ("values", "predicate"),
+    [
+        ("DELETEME_series", {"ts_id": "DELETEME_series"}),
+        (["DELETEME_a", "DELETEME_b"],
+         {"ts_id": {"$in": ["DELETEME_a", "DELETEME_b"]}}),
+    ],
+)
+@pytest.mark.parametrize(
+    ("bounds", "epoch_bounds"),
+    [
+        ({}, {}),
+        ({"start_dt": "2099-01-02 10:00:00"},
+         {"$gte": dt_to_epoch("2099-01-02 10:00:00")}),
+        ({"end_dt": "2099-01-02 11:00:00"},
+         {"$lte": dt_to_epoch("2099-01-02 11:00:00")}),
+        ({"start_dt": "2099-01-02 10:00:00",
+          "end_dt": "2099-01-02 11:00:00"},
+         {"$gte": dt_to_epoch("2099-01-02 10:00:00"),
+          "$lte": dt_to_epoch("2099-01-02 11:00:00")}),
+    ],
+)
+def test_trade_count_only_counts_in_the_database(
+        monkeypatch, values, predicate, bounds, epoch_bounds):
+    """count_only uses the same match as the Trade query, loading nothing."""
+    collection = Mock()
+    collection.count_documents.return_value = 7
+    monkeypatch.setattr(_dhm, "db", {"DELETEME_trades": collection})
+    query = {"$and": [predicate, {"open_epoch": epoch_bounds}]} if (
+        epoch_bounds
+    ) else predicate
+
+    result = get_trades_by_field(
+        field="ts_id", values=values, collection="DELETEME_trades",
+        count_only=True, **bounds,
+    )
+
+    assert result == 7
+    collection.count_documents.assert_called_once_with(query)
+    collection.find.assert_not_called()
+
+
+@pytest.mark.parametrize(("limit", "expected"), [(3, 3), (0, 7), (10, 7)])
+def test_trade_count_only_honors_limit(monkeypatch, limit, expected):
+    """The count equals the length the same call would return."""
+    collection = Mock()
+    collection.count_documents.return_value = 7
+    monkeypatch.setattr(_dhm, "db", {"DELETEME_trades": collection})
+
+    assert get_trades_by_field(
+        field="ts_id", values="DELETEME_series",
+        collection="DELETEME_trades", limit=limit, count_only=True,
+    ) == expected
+    collection.find.assert_not_called()
+
+
+def test_trade_count_only_with_empty_value_list_skips_database(
+        monkeypatch):
+    """An empty value list counts zero without a database query."""
+    collection = Mock()
+    monkeypatch.setattr(_dhm, "db", {"DELETEME_trades": collection})
+
+    assert get_trades_by_field(
+        field="trade_id", values=[], collection="DELETEME_trades",
+        start_dt="2099-01-02 10:00:00", end_dt="2099-01-02 11:00:00",
+        count_only=True,
+    ) == 0
+    collection.count_documents.assert_not_called()
+
+
+def test_trade_count_only_rejects_reversed_dates(monkeypatch):
+    """Reversed dates raise before any database query, like the getter."""
+    collection = Mock()
+    monkeypatch.setattr(_dhm, "db", {"DELETEME_trades": collection})
+
+    with pytest.raises(ValueError, match="start_dt must not exceed end_dt"):
+        get_trades_by_field(
+            field="ts_id", values="DELETEME_series",
+            collection="DELETEME_trades", count_only=True,
+            start_dt="2099-01-03 00:00:00", end_dt="2099-01-02 00:00:00",
+        )
+
+    collection.count_documents.assert_not_called()
+
+
 def test_trade_date_bounds_preserve_an_open_epoch_predicate(monkeypatch):
     """Keep the original Trade search condition when adding date limits."""
     epoch = dt_to_epoch("2099-01-02 10:00:00")
@@ -413,6 +498,27 @@ def test_store_and_get_trade_roundtrip(cleanup_dhmongo_storage):
         collection="trades",
     )
     assert len(results) == 1
+    assert get_trades_by_field(
+        field="name",
+        values=_TEST_DELETEME_NAME,
+        collection="trades",
+        count_only=True,
+    ) == 1
+    assert get_trades_by_field(
+        field="name",
+        values=_TEST_DELETEME_NAME,
+        collection="trades",
+        start_dt=test_dt,
+        end_dt=test_dt,
+        count_only=True,
+    ) == 1
+    assert get_trades_by_field(
+        field="name",
+        values=_TEST_DELETEME_NAME,
+        collection="trades",
+        start_dt="2099-12-31 23:59:00",
+        count_only=True,
+    ) == 0
     doc = results[0]
     assert doc["open_dt"] == test_dt
     assert doc["direction"] == "long"
@@ -436,6 +542,12 @@ def test_store_and_get_trade_roundtrip(cleanup_dhmongo_storage):
         collection="trades",
     )
     assert len(after) == 0
+    assert get_trades_by_field(
+        field="name",
+        values=_TEST_DELETEME_NAME,
+        collection="trades",
+        count_only=True,
+    ) == 0
 
 
 @pytest.mark.storage

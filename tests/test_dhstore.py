@@ -219,6 +219,32 @@ def test_trade_loaders_forward_dates_before_reconstruction(
     reconstruct.assert_called_once_with(document)
 
 
+@pytest.mark.parametrize("bounds", [
+    {}, {"start_dt": "2099-01-02 10:00:00"},
+    {"start_dt": "2099-01-02 10:00:00",
+     "end_dt": "2099-01-02 11:00:00"},
+])
+def test_trade_loader_count_only_returns_count_without_reconstruction(
+        monkeypatch, bounds):
+    """count_only forwards the bounds and builds no Trade objects."""
+    retrieve = Mock(return_value=4)
+    reconstruct = Mock()
+    monkeypatch.setattr(_dhm, "get_trades_by_field", retrieve)
+    monkeypatch.setattr(_dhs, "reconstruct_trade", reconstruct)
+
+    result = _dhs.get_trades_by_field(
+        field="ts_id", collection="DELETEME_trades",
+        values="DELETEME_series", count_only=True, **bounds,
+    )
+
+    assert result == 4
+    retrieve.assert_called_once_with(
+        field="ts_id", collection="DELETEME_trades", limit=0,
+        values="DELETEME_series", count_only=True, **bounds,
+    )
+    reconstruct.assert_not_called()
+
+
 @pytest.mark.parametrize("include_trades", [False, True])
 def test_series_loader_bounds_trades_without_changing_metadata(
         monkeypatch, include_trades):

@@ -1572,6 +1572,7 @@ def get_trades_by_field(field: str,
                         *,
                         start_dt=None,
                         end_dt=None,
+                        count_only: bool = False,
                         ):
     """Returns Trade() objects matching the field and values provided.
 
@@ -1579,16 +1580,30 @@ def get_trades_by_field(field: str,
     Default limit=0 returns all objects, or set to return only top X.
     Optional start_dt/end_dt restrict when trades opened, including both
     dates. Leave these unset to retrieve the full trade history.
+    Set count_only=True to return the number of Trades the same call would
+    return (an int, honoring limit) from a database count, without loading
+    or building any Trade objects.
     """
     # Retrieve trades from storage
     log.info(f"Retrieving trades by {field}={values}, "
-             f"limit={limit}, start_dt={start_dt}, end_dt={end_dt}")
+             f"limit={limit}, start_dt={start_dt}, end_dt={end_dt}, "
+             f"count_only={count_only}")
     result = []
     date_bounds = {}
     if start_dt is not None:
         date_bounds["start_dt"] = start_dt
     if end_dt is not None:
         date_bounds["end_dt"] = end_dt
+    if count_only:
+        count = dhm.get_trades_by_field(field=field,
+                                        values=values,
+                                        collection=collection,
+                                        limit=limit,
+                                        count_only=True,
+                                        **date_bounds,
+                                        )
+        log.info(f"Returning count of {count} trades")
+        return count
     r = dhm.get_trades_by_field(field=field,
                                 values=values,
                                 collection=collection,

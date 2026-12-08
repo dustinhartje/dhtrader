@@ -943,6 +943,7 @@ def get_trades_by_field(field: str,
                         *,
                         start_dt=None,
                         end_dt=None,
+                        count_only: bool = False,
                         ):
     """Return stored trades matching the field and values provided.
 
@@ -950,9 +951,13 @@ def get_trades_by_field(field: str,
     Default limit=0 returns all matches, or set it to return only top X.
     Optional start_dt/end_dt restrict when trades opened, including both
     dates. Leave these unset to retrieve the full trade history.
+    Set count_only=True to return the number of records the same call
+    would return (an int, honoring limit) from a database count without
+    fetching any records.
     """
     log.info(f"Retrieving trade records by {field}={values}, limit={limit}, "
-             f"start_dt={start_dt}, end_dt={end_dt}")
+             f"start_dt={start_dt}, end_dt={end_dt}, "
+             f"count_only={count_only}")
     # Match either one value or any value in a list.
     query = {field: {"$in": values}} if isinstance(values, list) else {
         field: values,
@@ -978,12 +983,15 @@ def get_trades_by_field(field: str,
         query = {"$and": [query, {"open_epoch": dates}]}
     if isinstance(values, list) and not values:
         log.info("Returning 0 trade records for an empty value list")
-        return []
+        return 0 if count_only else []
 
     c = db[collection]
     total = c.count_documents(query)
     if limit > 0:
         total = min(total, limit)
+    if count_only:
+        log.info(f"Returning count of {total} trade records")
+        return total
     pbar = start_progbar(show_progress, total,
                          f"trade records fetched from {collection}")
     # Return trades in open-time order, keeping the existing sort behavior.

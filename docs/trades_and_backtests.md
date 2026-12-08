@@ -216,8 +216,10 @@ themselves; applications reconstruct them (typically dispatching on
 optionally loading their trades (`include_trades`), restricting to given series
 ids (`trade_series_ids`) and bounding trades by open date (`start_dt`, `end_dt`,
 inclusive) without changing the stored series dates. `get_trades_by_field()`
-accepts a single value or a list and the same date bounds. Records without their
-identifying field raise an error rather than being returned.
+accepts a single value or a list and the same date bounds. With
+`count_only=True` it returns the number of matching Trades (an `int`, honoring
+`limit`) from a database count without loading Trade objects. Records without
+their identifying field raise an error rather than being returned.
 
 ## Known limitations
 
