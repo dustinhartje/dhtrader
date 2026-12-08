@@ -5,7 +5,7 @@ import json
 import pytest
 from dhtrader import (
     Candle, delete_trades, delete_trades_by_field,
-    dt_as_dt, get_trades_by_field, store_trades,
+    dt_as_dt, get_trades_by_field, LeanCandle, store_trades,
     Symbol, Trade, TradeSeries)
 from dhtrader.testdata.testdata import Rebuilder
 from .conftest import is_valid_uuid
@@ -1068,6 +1068,56 @@ def test_Trade_candle_update_returns_correct_values():
                c_volume=100, c_symbol="ES")
     t = create_trade(direction="short")
     assert t.candle_update(c)["closed"] is True
+
+
+@pytest.mark.suppress_stdout
+@pytest.mark.parametrize("direction", ["long", "short"])
+@pytest.mark.parametrize("candle_dt", [
+    "2099-01-08 12:00:00",  # entry minute compares the close price
+    "2099-01-08 12:01:00",
+])
+@pytest.mark.parametrize("prices", [
+    (5000, 5000, 5000, 5000),
+    (5000, 5200, 5000, 5000),
+    (5000, 5000, 4800, 5000),
+    (5000, 5200, 4800, 5100),
+    (5000, 5126, 5000, 5126),
+    (5000, 5000, 4874, 4874),
+])
+def test_Trade_candle_update_lean_candle_matches_candle(
+        direction, candle_dt, prices):
+    """LeanCandle updates leave a Trade exactly as the same Candle does."""
+    c_open, c_high, c_low, c_close = prices
+    candle = Candle(c_datetime=candle_dt, c_timeframe="1m",
+                    c_open=c_open, c_high=c_high, c_low=c_low,
+                    c_close=c_close, c_volume=100, c_symbol="ES")
+    lean = LeanCandle.from_candle(candle)
+    trade_candle = create_trade(direction=direction)
+    trade_lean = create_trade(direction=direction)
+    assert trade_lean.candle_update(lean) == trade_candle.candle_update(
+        candle)
+    # Generated identity and creation fields differ between the two Trades
+    generated = {"uniq_id", "trade_id", "trade_id_short", "created_dt",
+                 "created_epoch"}
+    assert ({k: v for k, v in trade_lean.to_clean_dict().items()
+             if k not in generated}
+            == {k: v for k, v in trade_candle.to_clean_dict().items()
+                if k not in generated})
+
+
+@pytest.mark.suppress_stdout
+def test_Trade_candle_update_rejects_objects_that_are_not_candles():
+    """Only Candle and LeanCandle objects are accepted, never look-alikes."""
+    class LookAlike():
+        """Has the candle attributes but is neither candle class."""
+        c_datetime = "2099-01-08 12:01:00"
+        c_open = c_high = c_low = c_close = 5000.0
+
+    t = create_trade()
+    for bad in (LookAlike(), {"c_low": 5000}, None):
+        with pytest.raises(TypeError):
+            t.candle_update(bad)
+    assert t.is_open is True
 
 
 @pytest.mark.suppress_stdout

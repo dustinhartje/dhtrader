@@ -21,9 +21,9 @@ import logging
 from pathlib import Path
 from typing import Generator
 from .dhtypes import (
-    Candle, Event, IndicatorDataPoint, Symbol, IndicatorSMA, IndicatorEMA,
-    IndicatorRSI, IndicatorDerivedSMA, Trade, TradeSeries, TradePlan,
-    StoredImage)
+    Candle, Event, IndicatorDataPoint, LeanCandle, Symbol, IndicatorSMA,
+    IndicatorEMA, IndicatorRSI, IndicatorDerivedSMA, Trade, TradeSeries,
+    TradePlan, StoredImage)
 from .dhcommon import (
     dt_as_str, dt_as_dt, dt_from_epoch, dt_to_epoch, valid_timeframe,
     this_candle_start, summarize_candles, log_say, sort_dict,
@@ -3257,6 +3257,41 @@ def get_candles(start_epoch: int,
     finish_progbar(pbar)
     log.info("Finished building Candle objects, returning "
              f"{len(candles)} candles")
+
+    return candles
+
+
+def get_lean_candles(start_epoch: int,
+                     end_epoch: int,
+                     timeframe: str,
+                     symbol: str = "ES",
+                     ):
+    """Return LeanCandle objects within the given epochs, inclusive.
+
+    Candle documents are streamed from storage and converted one at a time,
+    so neither full documents nor Candle objects are ever held in memory.
+    The result is sorted by datetime, matching Chart candle order.  No
+    market hours or event filtering is applied.
+    """
+    log.info(f"Retrieving lean candles from storage for {symbol} "
+             f"{timeframe} between "
+             f"{dt_as_str(dt_from_epoch(start_epoch))} and "
+             f"{dt_as_str(dt_from_epoch(end_epoch))}")
+    candles = [
+        LeanCandle(c_datetime=doc["c_datetime"],
+                   c_epoch=doc["c_epoch"],
+                   c_open=doc["c_open"],
+                   c_high=doc["c_high"],
+                   c_low=doc["c_low"],
+                   c_close=doc["c_close"],
+                   )
+        for doc in dhm.stream_lean_candle_docs(start_epoch=start_epoch,
+                                               end_epoch=end_epoch,
+                                               timeframe=timeframe,
+                                               symbol=symbol)
+    ]
+    candles.sort(key=lambda c: c.c_datetime)
+    log.info(f"Finished retrieving lean candles, returning {len(candles)}")
 
     return candles
 

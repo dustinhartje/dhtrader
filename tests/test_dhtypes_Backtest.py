@@ -8,8 +8,8 @@ from dhtrader import (
     Backtest, Chart, delete_backtests, delete_backtests_by_field,
     delete_trades_by_field, delete_tradeseries_by_field, dt_as_dt,
     get_backtests_by_field, get_trades_by_field, get_tradeseries_by_field,
-    store_backtests, store_trades, store_tradeseries, Symbol, Trade,
-    TradeSeries)
+    LeanCandle, store_backtests, store_trades, store_tradeseries, Symbol,
+    Trade, TradeSeries)
 
 
 @pytest.mark.parametrize("bounds", [
@@ -335,6 +335,34 @@ def test_Backtest_load_charts():
     # Confirm start_dt and end_dt were updated based on 1m candle availability
     assert bt.start_dt == "2025-01-01 18:00:00"
     assert bt.end_dt == "2025-01-07 16:59:00"
+
+
+@pytest.mark.storage
+@pytest.mark.suppress_stdout
+def test_Backtest_load_lean_candles_1m_matches_chart():
+    """Lean candles equal the 1m Chart candles over a holiday week.
+
+    Covers the Thanksgiving closure and the early close that follows, so
+    market hours and closure events must filter identically.  Unlike
+    load_charts the Backtest start_dt and end_dt are left untouched.
+
+    Storage Usage: load_lean_candles_1m, load_charts.
+    """
+    bounds = {"start_dt": "2025-11-26 00:00:00",
+              "end_dt": "2025-11-30 23:59:00",
+              "timeframe": "e1h",
+              "trading_hours": "eth"}
+    charted = create_backtest(**bounds)
+    charted.load_charts()
+    lean_backtest = create_backtest(**bounds)
+    lean_candles = lean_backtest.load_lean_candles_1m()
+    assert len(lean_candles) == 3030
+    assert lean_candles == [LeanCandle.from_candle(c)
+                            for c in charted.chart_1m.c_candles]
+    assert lean_backtest.chart_1m is None
+    assert lean_backtest.chart_tf is None
+    assert lean_backtest.start_dt == bounds["start_dt"]
+    assert lean_backtest.end_dt == bounds["end_dt"]
 
 
 @pytest.mark.storage

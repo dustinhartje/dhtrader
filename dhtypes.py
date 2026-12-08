@@ -192,6 +192,11 @@ def get_candles(*args, **kwargs):
     return _dhstore('get_candles', *args, **kwargs)
 
 
+def get_lean_candles(*args, **kwargs):
+    """Delegate to dhstore.get_lean_candles."""
+    return _dhstore('get_lean_candles', *args, **kwargs)
+
+
 def get_events(*args, **kwargs):
     """Delegate to dhstore.get_events."""
     return _dhstore('get_events', *args, **kwargs)
@@ -1178,6 +1183,92 @@ class Candle():
         """Return True if price falls within this candle's high/low range.
         """
         return self.c_low <= p <= self.c_high
+
+
+class LeanCandle():
+    """Minimal OHLC candle for memory-efficient calculation loops.
+
+    Holds only what a typical calculation loop reads: the candle start
+    datetime, its epoch and the four prices.  Volume, timeframe, symbol, tags
+    and derived size/direction attributes are deliberately omitted, so callers
+    that need them should use Candle.  It is not a Candle subclass and is
+    never stored or serialized.
+
+    Unlike Candle.c_datetime (a canonical string), c_datetime here is a
+    datetime.datetime, parsed once on creation; use c_datetime_str for the
+    canonical string form.  __slots__ removes the per-instance __dict__.
+
+    Attributes:
+        c_datetime (datetime.datetime): candle start datetime
+        c_epoch (int): epoch time of c_datetime
+        c_open (float): opening price
+        c_high (float): highest price
+        c_low (float): lowest price
+        c_close (float): closing price
+    """
+
+    __slots__ = ("c_datetime", "c_epoch", "c_open", "c_high", "c_low",
+                 "c_close")
+
+    def __init__(self,
+                 c_datetime,
+                 c_epoch: int,
+                 c_open: float,
+                 c_high: float,
+                 c_low: float,
+                 c_close: float,
+                 ):
+        # Strings are accepted for convenience but only parsed when needed
+        if not isinstance(c_datetime, dt.datetime):
+            c_datetime = dt_as_dt(c_datetime)
+        self.c_datetime = c_datetime
+        self.c_epoch = int(c_epoch)
+        self.c_open = float(c_open)
+        self.c_high = float(c_high)
+        self.c_low = float(c_low)
+        self.c_close = float(c_close)
+
+    @classmethod
+    def from_candle(cls, candle):
+        """Return a LeanCandle holding the matching values of a Candle."""
+        if not isinstance(candle, Candle):
+            log.critical(f"LeanCandle.from_candle: candle must be a Candle, "
+                         f"got {type(candle)}")
+            raise TypeError(
+                f"candle {candle} must be a dhtypes.Candle object, "
+                f"we got a {type(candle)} instead"
+            )
+        return cls(c_datetime=candle.c_datetime,
+                   c_epoch=candle.c_epoch,
+                   c_open=candle.c_open,
+                   c_high=candle.c_high,
+                   c_low=candle.c_low,
+                   c_close=candle.c_close,
+                   )
+
+    @property
+    def c_datetime_str(self):
+        """Return c_datetime as a canonical datetime string."""
+        return dt_as_str(self.c_datetime)
+
+    def contains_price(self, p):
+        """Return True if price falls within this candle's high/low range.
+        """
+        return self.c_low <= p <= self.c_high
+
+    def __repr__(self):
+        """Return string representation of this LeanCandle."""
+        return (f"LeanCandle({self.c_datetime_str} | O: {self.c_open} "
+                f"H: {self.c_high} L: {self.c_low} C: {self.c_close})")
+
+    def __eq__(self, other):
+        """Return True if this candle holds the same values as the other."""
+        # NotImplemented lets Python try the reverse comparison before
+        # falling back to False for other types
+        if not isinstance(other, LeanCandle):
+            return NotImplemented
+        return all(getattr(self, f) == getattr(other, f)
+                   for f in self.__slots__)
 
 
 class Chart():
@@ -3200,9 +3291,10 @@ class Trade():
         if not self.is_open:
             raise Exception("Cannot run update() on a closed Trade, this "
                             "would break reality.")
-        if not isinstance(candle, Candle):
+        if not isinstance(candle, (Candle, LeanCandle)):
             raise TypeError(
-                f"candle {candle} must be a dhtypes.Candle object, "
+                f"candle {candle} must be a dhtypes.Candle or "
+                f"dhtypes.LeanCandle object, "
                 f"we got a {type(candle)} instead"
             )
         # Set short var names for calcs in this method
@@ -4415,6 +4507,33 @@ class Backtest():
         self.chart_1m.c_start = self.start_dt
         self.chart_1m.c_end = self.end_dt
 
+    def load_lean_candles_1m(self):
+        """Return open-market 1m LeanCandle objects for this Backtest.
+
+        Candles covering this Backtest's start_dt to end_dt and are filtered
+        for trading hours and closure events exactly as Chart.load_candles
+        does for a 1m Chart, but are streamed from storage straight into
+        LeanCandle objects for high throughput calculation operations.  Unlike
+        load_charts() this builds no Chart and leaves start_dt and end_dt
+        untouched, nor does it attach the result to the Backtest.
+        """
+        candles = get_lean_candles(
+            start_epoch=dt_to_epoch(self.start_dt),
+            end_epoch=dt_to_epoch(self.end_dt),
+            timeframe="1m",
+            symbol=self.symbol.ticker,
+        )
+        events = get_events(symbol=self.symbol.ticker,
+                            categories=["Closed"],
+                            )
+        return self.symbol.filter_open_candles(
+            candles=candles,
+            trading_hours=self.trading_hours,
+            events=events,
+            start_dt=self.start_dt,
+            end_dt=self.end_dt,
+        )
+
     def delete_from_storage(self,
                             include_tradeseries: bool = True,
                             include_trades: bool = True,
@@ -5122,6 +5241,7 @@ __all__ = [
     "bot",
     "get_symbol_by_ticker",
     "get_candles",
+    "get_lean_candles",
     "get_events",
     "get_indicator_datapoints",
     "store_indicator_datapoints",
@@ -5136,6 +5256,7 @@ __all__ = [
     "delete_backtests",
     "Symbol",
     "Candle",
+    "LeanCandle",
     "Chart",
     "Event",
     "Day",

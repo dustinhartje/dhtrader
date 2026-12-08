@@ -1456,6 +1456,34 @@ def get_candles(start_epoch: int,
     return result
 
 
+LEAN_CANDLE_FIELDS = ("c_datetime", "c_epoch", "c_open", "c_high", "c_low",
+                      "c_close")
+
+
+def stream_lean_candle_docs(start_epoch: int,
+                            end_epoch: int,
+                            timeframe: str,
+                            symbol: str,
+                            ):
+    """Yield candle docs holding only LEAN_CANDLE_FIELDS, one at a time.
+
+    Docs cover the given start and end epochs inclusive, in ascending
+    c_epoch order.  Unlike get_candles() nothing is collected into a list,
+    so callers can convert each doc and let it go.
+    """
+    c = db[f"candles_{symbol}_{timeframe}"]
+    candle_filter = {
+        "$and": [
+            {"c_epoch": {"$gte": start_epoch}},
+            {"c_epoch": {"$lte": end_epoch}},
+        ]
+    }
+    projection = {field: 1 for field in LEAN_CANDLE_FIELDS}
+    projection["_id"] = 0
+    cursor = c.find(candle_filter, projection)
+    yield from cursor.sort("c_epoch", pymongo.ASCENDING)
+
+
 def review_candles(timeframe: str,
                    symbol: str,
                    ):
