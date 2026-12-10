@@ -21,7 +21,6 @@ and integrity checks).
 - [TradeSeries](#tradeseries)
 - [Backtest base class](#backtest-base-class)
 - [Storage behavior](#storage-behavior)
-- [Known limitations](#known-limitations)
 
 ## Trade
 
@@ -220,10 +219,3 @@ accepts a single value or a list and the same date bounds. With
 `count_only=True` it returns the number of matching Trades (an `int`, honoring
 `limit`) from a database count without loading Trade objects. Records without
 their identifying field raise an error rather than being returned.
-
-## Known limitations
-
-- `Backtest.remove_tradeseries()` passes the ticker `ES` to the storage delete
-  helpers rather than the backtest's own symbol. The helpers currently ignore
-  the symbol argument (they delete by field within the shared collection), so
-  this has no effect today, but the argument is wrong for any other symbol.

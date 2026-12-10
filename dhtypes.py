@@ -4603,11 +4603,11 @@ class Backtest():
         """
         # Delete TradeSeries and associated Trades from storage
         if clear_storage:
-            delete_tradeseries_by_field(symbol="ES",
+            delete_tradeseries_by_field(symbol=self.symbol.ticker,
                                         field="ts_id",
                                         value=ts_id,
                                         )
-            delete_trades_by_field(symbol="ES",
+            delete_trades_by_field(symbol=self.symbol.ticker,
                                    field="ts_id",
                                    value=ts_id,
                                    )

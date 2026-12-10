@@ -50,6 +50,37 @@ def test_Backtest_load_tradeseries_preserves_metadata_with_date_bounds(
     assert (backtest.start_dt, backtest.end_dt, backtest.bt_id) == metadata
 
 
+def test_Backtest_remove_tradeseries_passes_own_ticker_to_storage(
+        monkeypatch):
+    """Delete helpers receive the backtest's own ticker and the ts_id."""
+    symbol = Symbol(
+        ticker="DELETEME", name="DELETEME", leverage_ratio=50.0,
+        tick_size=0.25,
+    )
+    backtest = create_backtest(symbol=symbol)
+    kept = create_tradeseries(
+        symbol="DELETEME", ts_id="DELETEME_kept_series",
+    )
+    removed = create_tradeseries(
+        symbol="DELETEME", ts_id="DELETEME_removed_series",
+    )
+    backtest.tradeseries = [kept, removed]
+    delete_series = Mock()
+    delete_trades = Mock()
+    monkeypatch.setattr(_dht, "delete_tradeseries_by_field", delete_series)
+    monkeypatch.setattr(_dht, "delete_trades_by_field", delete_trades)
+
+    assert backtest.remove_tradeseries("DELETEME_removed_series") is True
+
+    delete_series.assert_called_once_with(
+        symbol="DELETEME", field="ts_id", value="DELETEME_removed_series",
+    )
+    delete_trades.assert_called_once_with(
+        symbol="DELETEME", field="ts_id", value="DELETEME_removed_series",
+    )
+    assert backtest.tradeseries == [kept]
+
+
 def create_trade(open_dt="2099-01-02 12:00:00",
                  direction="long",
                  timeframe="5m",
