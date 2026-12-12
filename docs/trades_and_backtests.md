@@ -143,19 +143,28 @@ Construction:
   timeframe and trading hours are validated and checked for compatibility, and
   `parameters` is deep-copied. `bt_id` defaults to `name`. Attached TradeSeries
   (the list is copied) are rebound to the `bt_id`.
-- When `prefer_stored` is true, `config_from_storage()` is called. Its base
-  implementation only sorts the TradeSeries and returns `False`; subclasses
-  override it to reconfigure from a stored document and return `True` when they
-  did. Charts load automatically only when `autoload_charts` is true **and** the
-  instance was not configured from storage (a subclass that reconfigures from
-  storage is responsible for loading charts itself).
+- `prefer_stored` defaults to false. When it is true, `config_from_storage()`
+  looks up a stored backtest with the same `bt_id`. If one is found its stored
+  attributes replace the passed configuration (dates return to text, the symbol
+  to a `Symbol`), `prefer_stored` is reset to false, `incorporate_parameters()`
+  runs once, and charts and TradeSeries are loaded; the method returns `True`.
+  With none found it returns `False` and the passed configuration is kept; more
+  than one match raises. A type that should reuse stored backtests by default
+  declares its own `prefer_stored=True`.
+- When the instance was not configured from storage, `incorporate_parameters()`
+  runs from the constructor. Charts then load automatically only when
+  `autoload_charts` is true. Finally `finish_backtest_setup()` runs. Both hooks
+  run inside the base constructor, before any code a subclass constructor has
+  after its `super().__init__()` call, so they can only rely on `parameters` and
+  the attributes the base sets.
 
 Hooks that subclasses supply: `sub_eq()` (comparison of `parameters`, which is
 excluded from `_EQ_FIELDS`), `sub_to_json()` (normalizing subclass-specific
-attributes for serialization), `config_from_storage()`,
-`incorporate_parameters()` (validate parameters and set derived attributes) and
-`calculate()`. The base versions are placeholders. Equality uses `_EQ_FIELDS`
-plus `sub_eq()`; it returns `NotImplemented` for other types.
+attributes for serialization), `incorporate_parameters()` (validate parameters
+and set derived attributes), `finish_backtest_setup()` (derive anything that
+needs the incorporated parameters, such as `trade_family`) and `calculate()`.
+The base versions are placeholders. Equality uses `_EQ_FIELDS` plus `sub_eq()`;
+it returns `NotImplemented` for other types.
 
 Shared behavior:
 

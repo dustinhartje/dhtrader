@@ -1043,57 +1043,133 @@ def test_Backtest_store_retrieve_load_tradeseries_and_delete(
     assert len(s_tr) == 0
 
 
+class _SetupOrderBacktest(Backtest):
+    """Backtest that records the order its setup hooks run in."""
+
+    def __init__(self, *args, **kwargs):
+        self.calls = []
+        super().__init__(*args, **kwargs)
+
+    def incorporate_parameters(self):
+        self.calls.append(("incorporate_parameters", dict(self.parameters)))
+
+    def finish_backtest_setup(self):
+        self.calls.append(("finish_backtest_setup", None))
+
+
+def _stored_backtest_kwargs(name, parameters):
+    """Return Backtest keyword arguments for a test backtest named name."""
+    return {
+        "start_dt": "2099-01-01 00:00:00",
+        "end_dt": "2099-02-01 00:00:00",
+        "timeframe": "e1h",
+        "trading_hours": "eth",
+        "symbol": "ES",
+        "name": name,
+        "parameters": parameters,
+        "class_name": "BacktestTestDeleteme",
+    }
+
+
 @pytest.mark.storage
 @pytest.mark.suppress_stdout
-def test_Backtest_prefer_stored(cleanup_backtest_storage):
-    """Verify prefer_stored=True calls config_from_storage() without error.
+def test_Backtest_prefer_stored_loads_stored_configuration(
+        cleanup_backtest_storage, monkeypatch):
+    """prefer_stored=True replaces the passed configuration with the stored.
 
-    When prefer_stored=True, Backtest.__init__ calls config_from_storage().
-    The base Backtest.config_from_storage() is a placeholder that returns
-    False without loading from storage; subclass overrides may implement
-    real loading.  This test confirms the prefer_stored flag is correctly
-    set and that config_from_storage() is called without error whether or
-    not a stored version of the bt_id exists.
+    The stored backtest's parameters win over the arguments, the symbol comes
+    back as a Symbol and the dates as str, prefer_stored is reset to False,
+    and parameters are incorporated exactly once.  Chart loading is stubbed
+    because the test dates have no candles.
 
     Storage Usage: store_backtests, get_backtests_by_field.
     """
-    test_name = "DELETEME-PSTest"
-    no_store_name = "DELETEME-PSNoneTest"
-    cleanup_backtest_storage(test_name, no_store_name)
-    # Create and store a Backtest so a stored version of bt_id exists
-    bt = create_backtest(name=test_name, prefer_stored=False)
-    store_backtests([bt])
-    stored = get_backtests_by_field(field="name", value=test_name)
-    assert len(stored) == 1
-    # prefer_stored=True when bt_id exists in storage:
-    # config_from_storage() is called; the base class returns False and
-    # does not re-configure from storage, but must not raise an error
-    bt_prefer = Backtest(
-        start_dt=bt.start_dt,
-        end_dt=bt.end_dt,
-        timeframe=bt.timeframe,
-        trading_hours=bt.trading_hours,
-        symbol="ES",
-        name=test_name,
-        parameters=bt.parameters,
-        class_name=bt.class_name,
-        prefer_stored=True,
+    test_name = "DELETEME-PSLoadTest"
+    cleanup_backtest_storage(test_name)
+    monkeypatch.setattr(_SetupOrderBacktest, "load_charts",
+                        lambda self: None)
+    stored = Backtest(**_stored_backtest_kwargs(test_name, {"a": 1}))
+    store_backtests([stored])
+
+    loaded = _SetupOrderBacktest(
+        **{**_stored_backtest_kwargs(test_name, {"a": 99}),
+           "prefer_stored": True},
     )
-    assert bt_prefer.prefer_stored is True
-    # prefer_stored=True when bt_id does NOT exist in storage:
-    # config_from_storage() should still return False without raising
-    bt_none = Backtest(
-        start_dt="2099-01-01 00:00:00",
-        end_dt="2099-02-01 00:00:00",
-        timeframe="e1h",
-        trading_hours="eth",
-        symbol="ES",
-        name=no_store_name,
-        parameters={"a": 1, "b": "two"},
-        class_name="BacktestTestDeleteme",
-        prefer_stored=True,
+
+    assert loaded.parameters == {"a": 1}
+    assert isinstance(loaded.symbol, Symbol)
+    assert loaded.symbol.ticker == "ES"
+    assert isinstance(loaded.start_dt, str)
+    assert isinstance(loaded.end_dt, str)
+    assert loaded.prefer_stored is False
+    assert loaded.calls == [
+        ("incorporate_parameters", {"a": 1}),
+        ("finish_backtest_setup", None),
+    ]
+
+
+@pytest.mark.storage
+@pytest.mark.suppress_stdout
+def test_Backtest_prefer_stored_without_stored_backtest_keeps_arguments(
+        cleanup_backtest_storage):
+    """With nothing stored, prefer_stored=True keeps the passed configuration.
+
+    Parameters are still incorporated exactly once, and prefer_stored stays
+    as passed.
+
+    Storage Usage: get_backtests_by_field.
+    """
+    test_name = "DELETEME-PSNoneTest"
+    cleanup_backtest_storage(test_name)
+
+    bt = _SetupOrderBacktest(
+        **{**_stored_backtest_kwargs(test_name, {"a": 99}),
+           "prefer_stored": True},
     )
-    assert bt_none.prefer_stored is True
+
+    assert bt.parameters == {"a": 99}
+    assert bt.prefer_stored is True
+    assert bt.calls == [
+        ("incorporate_parameters", {"a": 99}),
+        ("finish_backtest_setup", None),
+    ]
+
+
+@pytest.mark.storage
+@pytest.mark.suppress_stdout
+def test_Backtest_default_does_not_read_stored_backtests(
+        cleanup_backtest_storage):
+    """The default prefer_stored is False so storage is never consulted.
+
+    Storage Usage: store_backtests.
+    """
+    test_name = "DELETEME-PSDefaultTest"
+    cleanup_backtest_storage(test_name)
+    store_backtests([Backtest(**_stored_backtest_kwargs(test_name,
+                                                        {"a": 1}))])
+
+    bt = _SetupOrderBacktest(**_stored_backtest_kwargs(test_name, {"a": 99}))
+
+    assert bt.prefer_stored is False
+    assert bt.parameters == {"a": 99}
+    assert bt.calls == [
+        ("incorporate_parameters", {"a": 99}),
+        ("finish_backtest_setup", None),
+    ]
+
+
+@pytest.mark.suppress_stdout
+def test_Backtest_config_from_storage_rejects_duplicate_stored_backtests(
+        monkeypatch):
+    """More than one stored backtest for a bt_id is an error."""
+    bt = create_backtest(name="DELETEME-PSDuplicateTest")
+    monkeypatch.setattr(
+        _dht, "get_backtests_by_field",
+        Mock(return_value=[{"bt_id": bt.bt_id}, {"bt_id": bt.bt_id}]),
+    )
+
+    with pytest.raises(Exception, match="Too many backtests"):
+        bt.config_from_storage()
 
 
 @pytest.mark.storage

@@ -33,6 +33,7 @@ import sys
 import json
 from pathlib import Path
 from statistics import fmean
+from time import perf_counter as tpc
 from copy import copy, deepcopy
 import logging
 from math import ceil, floor
@@ -233,6 +234,11 @@ def get_tradeseries_by_field(*args, **kwargs):
     """Delegate to dhstore.get_tradeseries_by_field."""
     return _dhstore(
         'get_tradeseries_by_field', *args, **kwargs)
+
+
+def get_backtests_by_field(*args, **kwargs):
+    """Delegate to dhstore.get_backtests_by_field."""
+    return _dhstore('get_backtests_by_field', *args, **kwargs)
 
 
 def delete_tradeseries(*args, **kwargs):
@@ -4287,8 +4293,21 @@ class Backtest():
             chart_1m from central storage at creation
             at creation (default True)
         prefer_stored (bool): If a backtest with the same bt_id is in storage,
-            configure this object with it's configuration rather than creating
-            a new backtest (default True)
+            configure this object with its stored configuration rather than
+            the arguments passed in, loading stored charts and TradeSeries
+            too (default False).  Types that should reuse a stored backtest
+            by default declare their own True default.  Never change the
+            default on this base class to True, for these reasons:
+            a stored backtest with the same bt_id silently replaces the
+            new arguments, so changed settings are lost without any error;
+            every construction of every subclass reads storage, including
+            types and tests that never expected to; and
+            the stored values are applied inside this __init__, before any
+            subclass __init__ code that follows its super().__init__() call,
+            so a subclass cannot count on its own later setup having run.  No
+            pure Backtest should ever be stored so there is no reason to ever
+            configure this base class from storage unless something terrible
+            has happened.
         tradeseries (list): List of TradeSeries() objects which will be
             created when the Backtest is run
     """
@@ -4319,10 +4338,20 @@ class Backtest():
                  chart_tf=None,
                  chart_1m=None,
                  autoload_charts: bool = False,
-                 prefer_stored: bool = True,
+                 prefer_stored: bool = False,  # Never set True, see docstring
                  tradeseries: list = None,
                  trade_family: str = None,
                  ):
+        """Initialize a Backtest and finish setup through the type's hooks.
+
+        Setup runs in this order: attributes, then either
+        config_from_storage() (prefer_stored True) or
+        incorporate_parameters(), then optional chart loading, then
+        finish_backtest_setup().  The two hooks therefore run while this
+        __init__ is still executing, before any subclass __init__ code that
+        follows its super().__init__() call, so they must not rely on
+        attributes a subclass sets after calling it.
+        """
         self.start_dt = dt_as_str(start_dt)
         self.end_dt = dt_as_str(end_dt)
         if valid_timeframe(timeframe):
@@ -4355,11 +4384,16 @@ class Backtest():
             from_store = self.config_from_storage()
         else:
             from_store = False
+        if not from_store:
+            # config_from_storage() has already incorporated the parameters
+            # when it configured this object from a stored backtest.
+            self.incorporate_parameters()
         self.autoload_charts = autoload_charts
-        # Only load charts if this copy wasn't configured from storage
-        # as config_from_storage will load charts via rerunning __init__
+        # Only load charts if this copy wasn't configured from storage as
+        # config_from_storage() loads them itself
         if self.autoload_charts and not from_store:
             self.load_charts()
+        self.finish_backtest_setup()
 
     def __eq__(self, other):
         """Return True if all Backtest attributes are equal."""
@@ -4781,23 +4815,128 @@ class Backtest():
             return True
         return False
 
-    def config_from_storage(self):
-        """Placeholder to load this Backtest's configuration from storage.
+    def config_from_storage(self,
+                            bt_id: str = None,
+                            load_charts: bool = True,
+                            load_tradeseries: bool = True,
+                            ):
+        """Reconfigure this instance from a stored backtest matching bt_id.
 
-        Subclasses should implement this to retrieve stored configuration.
-        By default does nothing since __init__ has already configured the
-        object.  Should also load any stored TradeSeries and their Trades.
+        Retrieves the stored backtest with the same bt_id and copies its
+        attributes onto this object, restoring dates to str and the symbol to
+        a Symbol, then runs incorporate_parameters().  Optionally provide a
+        bt_id if the stored bt_id differs from this one.  Optionally also
+        load charts and any TradeSeries (and their attached Trade() objects)
+        matching by bt_id and ts_id respectively.
+
+        Returns:
+            bool: True if a stored backtest was found and applied, False if
+                none was found and this object keeps the configuration it was
+                called with (its parameters are not incorporated here).
+
+        Raises:
+            Exception: if more than one stored backtest matches bt_id.
         """
+        class_name = type(self).__name__
+        time_config_from_storage = tpc()
+        log.info(f"bt_id={self.bt_id} Starting storage-based configuration")
+        if bt_id is None:
+            bt_id = self.bt_id
+        log.info(f"bt_id={self.bt_id} Getting backtest from storage by bt_id")
+        bts = get_backtests_by_field(field="bt_id",
+                                     value=bt_id,
+                                     )
+        if len(bts) < 1:
+            log.info(f"bt_id={self.bt_id} No backtest found in storage with "
+                     f"bt_id={bt_id} to configure this instance from.  Will "
+                     "use config as called")
+            log.info(f"bt_id={self.bt_id} Finished storage-based "
+                     "configuration")
+            self.sort_tradeseries()
+            return False
+        if len(bts) > 1:
+            log.critical(f"{class_name}.config_from_storage: "
+                         f"{len(bts)} backtests found for bt_id={bt_id}")
+            raise Exception("Too many backtests found in storage with "
+                            f"bt_id={bt_id}, there can be only one!  (but we "
+                            f"found {len(bts)})")
+        bt = bts[0]
+        log.info(f"bt_id={self.bt_id} Matching bt_id found stored, "
+                 "reconfiguring this Backtest to match stored settings")
+
+        # Define attributes that should NOT be restored from storage dict
+        EXCLUDE_FROM_RESTORE = {
+            '_id',             # MongoDB unique record identifier
+            'chart_tf',       # Reset to None, optionally loaded later
+            'chart_1m',       # Reset to None, optionally loaded later
+            'tradeseries',    # Reset to [], optionally loaded later
+            'prefer_stored',  # Behavior flag, set to False after config
+            'autoload_charts',  # Behavior flag if present
+        }
+
+        # Apply all stored attributes except excluded ones
+        for key, value in bt.items():
+            if key in EXCLUDE_FROM_RESTORE:
+                continue
+            setattr(self, key, value)
+
+        # Stored documents hold plain values, so restore the proper types
+        if not isinstance(self.start_dt, str):
+            self.start_dt = dt_as_str(self.start_dt)
+        if not isinstance(self.end_dt, str):
+            self.end_dt = dt_as_str(self.end_dt)
+        if isinstance(self.symbol, str):
+            self.symbol = get_symbol_by_ticker(ticker=self.symbol)
+
+        # Reset prefer_stored after successful config to prevent recursive
+        # reconfiguration if config_from_storage() is called again
+        self.prefer_stored = False
+
+        # Incorporate parameters now that we've reconfigured self.parameters
+        self.incorporate_parameters()
+        log.info(f"bt_id={self.bt_id} Finished reconfiguring self to match")
+        if load_charts:
+            log.info(f"bt_id={self.bt_id} load_charts=True Running self"
+                     ".load_charts()")
+            self.load_charts()
+            log.info(f"bt_id={self.bt_id} Finished running self"
+                     ".load_charts()")
+        if load_tradeseries:
+            log.info(f"bt_id={self.bt_id} load_tradeseries=True Running self"
+                     ".load_tradeseries()")
+            self.load_tradeseries()
+            log.info(f"bt_id={self.bt_id} Finished running self."
+                     "load_tradeseries()")
+        log.info(f"bt_id={self.bt_id} Sorting tradeseries with self"
+                 ".sort_tradeseries()")
         self.sort_tradeseries()
-        # Subclass copies of this method should return True if configuration
-        # from storage was successful (a stored version was found and applied)
-        # and False if it was not reconfigured from storage.
-        return False
+        log.info(f"bt_id={self.bt_id} Finished self.sort_tradeseries()")
+        elapsed_config_from_storage = tpc() - time_config_from_storage
+        log.info(
+            f"TIMING_config_from_storage: {elapsed_config_from_storage:.2f}s"
+        )
+        log.info(f"bt_id={self.bt_id} Finished {class_name}"
+                 ".config_from_storage()")
+
+        return True
 
     def incorporate_parameters(self):
         """Placeholder for subclasses to validate and set up custom parameters.
 
-        This will vary greatly from one type of backtest to another.
+        This will vary greatly from one type of backtest to another.  It runs
+        during __init__ (see there for when), so it must work from
+        self.parameters and the attributes the base sets, not from anything a
+        subclass sets after calling super().__init__().
+        """
+        pass
+
+    def finish_backtest_setup(self):
+        """Placeholder for subclasses to finish their own setup.
+
+        Runs last in __init__, after the parameters are incorporated (or the
+        object was configured from storage) and any charts were loaded.  Use
+        it for values that depend on the incorporated parameters, such as a
+        trade_family label.
         """
         pass
 
