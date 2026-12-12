@@ -414,10 +414,11 @@ The fixture (backed by the `run_eq_field_sensitivity` plain function in
 `object.__setattr__` is used throughout to bypass custom `__setattr__`
 hooks (e.g. Trade's sync logic) so only `__eq__` is under test.
 
-**Classes that use `sub_eq()`** (currently `Indicator` and `Backtest`)
+**Classes that use `sub_eq()`** (currently `Indicator`; `Backtest` only through
+its subclasses, because the base `Backtest.sub_eq()` returns `True`)
 have `parameters` in `_EQ_EXCLUDE` because it is not part of the
-`_EQ_FIELDS` loop, but it IS compared via `sub_eq()`.  Pass it via
-`sub_eq_fields` so the fixture tests it separately:
+`_EQ_FIELDS` loop, but it IS compared via `sub_eq()` wherever the class
+overrides it.  Pass it via `sub_eq_fields` so the fixture tests it separately:
 
 ```python
 def test_Indicator_eq_field_sensitivity(run_eq_field_sensitivity):

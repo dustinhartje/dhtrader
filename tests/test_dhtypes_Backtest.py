@@ -1266,8 +1266,8 @@ def test_Backtest_eq_covers_all_attributes(assert_eq_fields_cover_instance):
 def test_Backtest_eq_field_sensitivity(run_eq_field_sensitivity):
     """Confirm _EQ_FIELDS drives inequality and _EQ_EXCLUDE does not.
 
-    'parameters' is in _EQ_EXCLUDE but compared via sub_eq(); it is
-    passed as sub_eq_fields so it is also verified.
+    'parameters' is in _EQ_EXCLUDE and the base sub_eq() compares nothing,
+    so it is not passed as sub_eq_fields: changing it must not matter.
     """
     sym = Symbol(
         ticker="ES", name="ES", leverage_ratio=50.0, tick_size=0.25,
@@ -1283,4 +1283,45 @@ def test_Backtest_eq_field_sensitivity(run_eq_field_sensitivity):
         autoload_charts=False,
         prefer_stored=False,
     )
-    run_eq_field_sensitivity(obj, sub_eq_fields={"parameters"})
+    run_eq_field_sensitivity(obj)
+
+
+def test_Backtest_base_sub_eq_ignores_parameters():
+    """Two plain Backtests that differ only in parameters are equal.
+
+    The keys inside parameters belong to each subclass, so the base class
+    compares none of them; a subclass overrides sub_eq() to compare its own.
+    """
+    bt = create_backtest(parameters={"a": 1})
+    other = create_backtest(parameters={"a": 2, "extra": "x"})
+
+    assert bt.sub_eq(other) is True
+    assert bt == other
+
+
+def test_Backtest_subclass_sub_eq_decides_parameter_equality():
+    """A subclass that overrides sub_eq() makes parameters affect equality."""
+    class ParameterComparingBacktest(Backtest):
+        """Backtest that compares one parameters key."""
+
+        def sub_eq(self, other):
+            return (super().sub_eq(other)
+                    and self.parameters["a"] == other.parameters["a"])
+
+    def make(a):
+        return ParameterComparingBacktest(
+            start_dt="2099-01-01 00:00:00",
+            end_dt="2099-02-01 00:00:00",
+            timeframe="e1h",
+            trading_hours="eth",
+            symbol="ES",
+            name="DELETEME",
+            parameters={"a": a},
+            autoload_charts=False,
+            prefer_stored=False,
+            bt_id="DELETEME_parameter_comparing",
+            class_name="ParameterComparingBacktest",
+        )
+
+    assert make(1) == make(1)
+    assert make(1) != make(2)

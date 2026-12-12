@@ -158,8 +158,10 @@ Construction:
   after its `super().__init__()` call, so they can only rely on `parameters` and
   the attributes the base sets.
 
-Hooks that subclasses supply: `sub_eq()` (comparison of `parameters`, which is
-excluded from `_EQ_FIELDS`), `sub_to_json()` (normalizing subclass-specific
+Hooks that subclasses supply: `sub_eq()` (extra equality checks; `parameters`
+is excluded from `_EQ_FIELDS` and the base `sub_eq()` returns `True`, so a type
+whose `parameters` should affect equality overrides it and calls
+`super().sub_eq(other)`), `sub_to_json()` (normalizing subclass-specific
 attributes for serialization), `incorporate_parameters()` (validate parameters
 and set derived attributes), `finish_backtest_setup()` (derive anything that
 needs the incorporated parameters, such as `trade_family`) and `calculate()`.

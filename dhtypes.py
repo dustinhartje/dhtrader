@@ -4319,7 +4319,8 @@ class Backtest():
         "chart_1m", "tradeseries", "trade_family",
     })
     _EQ_EXCLUDE: frozenset = frozenset({
-        # Subclass-specific fields; compared via sub_eq()
+        # Subclass-specific fields; a subclass compares them in its sub_eq()
+        # (the base sub_eq() compares nothing)
         "parameters",
         # Config flags, not identity
         "prefer_stored", "autoload_charts",
@@ -4415,12 +4416,23 @@ class Backtest():
         return not self.__eq__(other)
 
     def sub_eq(self, other):
-        """Placeholder for subclasses to add extra __eq__ comparison logic.
+        """Hook for subclasses to add extra __eq__ comparison logic.
 
-        Any comparison of parameters should be done here as they are
-        subclass specific.
+        This base class compares no ``parameters``, because the keys inside
+        them belong to each subclass, so it returns True and two plain
+        Backtests that differ only in ``parameters`` are equal.  A subclass
+        whose ``parameters`` should affect equality overrides this, compares
+        the keys it owns and calls ``super().sub_eq(other)``.  A subclass
+        that does not override it silently ignores its ``parameters``.
+
+        Args:
+            other: Another Backtest being compared with this one.
+
+        Returns:
+            bool: True when nothing extra differs, which is always the case
+            on this base class.
         """
-        return self.parameters == other.parameters
+        return True
 
     def sub_to_json(self, working):
         """Placeholder for subclasses to normalize extra attributes for JSON.
