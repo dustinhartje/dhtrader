@@ -506,8 +506,14 @@ class Rebuilder():
             if bt_ids is not None:
                 if bt['bt_id'] not in bt_ids:
                     continue
+            # Backup files predate the requested range, so their calculated
+            # range stands in for it unless the file carries the keys.
             bts.append(Backtest(start_dt=bt['start_dt'],
                                 end_dt=bt['end_dt'],
+                                requested_start_dt=bt.get(
+                                    'requested_start_dt', bt['start_dt']),
+                                requested_end_dt=bt.get(
+                                    'requested_end_dt', bt['end_dt']),
                                 timeframe=bt['timeframe'],
                                 trading_hours=bt['trading_hours'],
                                 symbol=bt['symbol'],

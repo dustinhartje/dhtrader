@@ -684,7 +684,9 @@ def test_Backtest_TradeSeries_and_Trade_integrity_checks(
                          parameters={},
                          bt_id=bt,
                          prefer_stored=False,
-                         autoload_charts=False)
+                         autoload_charts=False,
+                         requested_start_dt="2099-01-01 00:00:00",
+                         requested_end_dt="2099-01-02 00:00:00")
     ts_orphan = TradeSeries(start_dt="2099-01-01 00:00:00",
                             end_dt="2099-01-01 23:59:59",
                             timeframe="e1h",

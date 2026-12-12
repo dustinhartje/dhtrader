@@ -4264,9 +4264,19 @@ class Backtest():
     the specific rules of the backtests being performed.
 
     Attributes:
-        start_dt (str or datetime): Beginning of time period evaluated which
-            may be earlier than the first trade datetime
-        end_dt (str or datetime): End of time period evaluated
+        start_dt (str or datetime): Beginning of the time period actually
+            calculated, which may be earlier than the first trade datetime.
+            load_charts() moves it to the first available 1m candle and
+            restrict_dates() can narrow it.
+        end_dt (str or datetime): End of the time period actually
+            calculated, adjusted the same way as start_dt
+        requested_start_dt (str or datetime): Beginning of the time period
+            this backtest was asked to cover.  Unlike start_dt it is never
+            adjusted by load_charts() or restrict_dates(); only the code that
+            owns the backtest's definition sets it.  Required.
+        requested_end_dt (str or datetime): End of the time period this
+            backtest was asked to cover, handled like requested_start_dt.
+            Required.
         timeframe (str): timeframe of underlying chart trades were evaluated
             on
         trading_hours (str): whether to run trades during regular trading
@@ -4317,6 +4327,7 @@ class Backtest():
         "trading_hours", "symbol", "name",
         "bt_id", "class_name", "chart_tf",
         "chart_1m", "tradeseries", "trade_family",
+        "requested_start_dt", "requested_end_dt",
     })
     _EQ_EXCLUDE: frozenset = frozenset({
         # Subclass-specific fields; a subclass compares them in its sub_eq()
@@ -4342,6 +4353,9 @@ class Backtest():
                  prefer_stored: bool = False,  # Never set True, see docstring
                  tradeseries: list = None,
                  trade_family: str = None,
+                 *,
+                 requested_start_dt,
+                 requested_end_dt,
                  ):
         """Initialize a Backtest and finish setup through the type's hooks.
 
@@ -4352,9 +4366,23 @@ class Backtest():
         __init__ is still executing, before any subclass __init__ code that
         follows its super().__init__() call, so they must not rely on
         attributes a subclass sets after calling it.
+
+        requested_start_dt and requested_end_dt are keyword-only and
+        required, so a caller always states the range being asked for rather
+        than inheriting start_dt and end_dt, which describe the calculated
+        range.  Either one being None raises ValueError.
         """
+        for label, requested in (("requested_start_dt", requested_start_dt),
+                                 ("requested_end_dt", requested_end_dt)):
+            if requested is None:
+                log.critical(f"Backtest.__init__: {label} is None for "
+                             f"name={name!r}")
+                raise ValueError(f"{label} is required, got None for "
+                                 f"Backtest {name!r}")
         self.start_dt = dt_as_str(start_dt)
         self.end_dt = dt_as_str(end_dt)
+        self.requested_start_dt = dt_as_str(requested_start_dt)
+        self.requested_end_dt = dt_as_str(requested_end_dt)
         if valid_timeframe(timeframe):
             self.timeframe = timeframe
         if valid_trading_hours(trading_hours):
@@ -4527,8 +4555,10 @@ class Backtest():
         """Load the Chart for this Backtest based on its datetimes and symbol.
 
         This is the base data for calculating trades.  Also restricts the
-        Backtest's start_dt/end_dt to match the earliest and latest 1m
-        candles available from storage to prevent future calculation gaps.
+        Backtest's start_dt/end_dt (the calculated range) to match the
+        earliest and latest 1m candles available from storage to prevent
+        future calculation gaps.  requested_start_dt and requested_end_dt are
+        left unchanged.
         """
         # Build candle charts, retrieving candles from storage
         self.chart_tf = Chart(c_timeframe=self.timeframe,
@@ -4702,7 +4732,9 @@ class Backtest():
 
         Removes Trades outside the new range.  Pass update_storage=True to
         also persist the changes (destructive).  Typically used to clean up
-        failed partial runs or to analyze a targeted sub-range.
+        failed partial runs or to analyze a targeted sub-range.  Only the
+        calculated range (start_dt and end_dt) narrows; requested_start_dt
+        and requested_end_dt keep the range originally asked for.
         """
         os = dt_as_dt(self.start_dt)
         oe = dt_as_dt(self.end_dt)
@@ -4835,7 +4867,8 @@ class Backtest():
         """Reconfigure this instance from a stored backtest matching bt_id.
 
         Retrieves the stored backtest with the same bt_id and copies its
-        attributes onto this object, restoring dates to str and the symbol to
+        attributes onto this object, restoring dates (including
+        requested_start_dt and requested_end_dt) to str and the symbol to
         a Symbol, then runs incorporate_parameters().  Optionally provide a
         bt_id if the stored bt_id differs from this one.  Optionally also
         load charts and any TradeSeries (and their attached Trade() objects)
@@ -4848,6 +4881,9 @@ class Backtest():
 
         Raises:
             Exception: if more than one stored backtest matches bt_id.
+            KeyError: if the stored backtest lacks requested_start_dt or
+                requested_end_dt.  Nothing is applied to this object in that
+                case; the stored document must be migrated first.
         """
         class_name = type(self).__name__
         time_config_from_storage = tpc()
@@ -4873,6 +4909,16 @@ class Backtest():
                             f"bt_id={bt_id}, there can be only one!  (but we "
                             f"found {len(bts)})")
         bt = bts[0]
+        # A stored document from before the requested range existed has to be
+        # migrated; silently reusing this object's values would hide that.
+        missing_keys = [key for key in ("requested_start_dt",
+                                        "requested_end_dt")
+                        if key not in bt]
+        if missing_keys:
+            log.critical(f"{class_name}.config_from_storage: stored "
+                         f"backtest bt_id={bt_id} lacks {missing_keys}")
+            raise KeyError(f"Stored backtest bt_id={bt_id} lacks "
+                           f"{missing_keys}; migrate the stored document")
         log.info(f"bt_id={self.bt_id} Matching bt_id found stored, "
                  "reconfiguring this Backtest to match stored settings")
 
@@ -4897,6 +4943,10 @@ class Backtest():
             self.start_dt = dt_as_str(self.start_dt)
         if not isinstance(self.end_dt, str):
             self.end_dt = dt_as_str(self.end_dt)
+        if not isinstance(self.requested_start_dt, str):
+            self.requested_start_dt = dt_as_str(self.requested_start_dt)
+        if not isinstance(self.requested_end_dt, str):
+            self.requested_end_dt = dt_as_str(self.requested_end_dt)
         if isinstance(self.symbol, str):
             self.symbol = get_symbol_by_ticker(ticker=self.symbol)
 

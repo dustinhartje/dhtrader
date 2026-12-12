@@ -129,13 +129,18 @@ parameter combination) over a date range: `start_dt`, `end_dt`, `timeframe`,
 plus the charts it needs and the TradeSeries it produces. It is not meant to run
 anything by itself; subclasses supply the rules.
 
-Attributes: `start_dt`, `end_dt`, `timeframe`, `trading_hours`, `symbol`,
+Attributes: `start_dt`, `end_dt`, `requested_start_dt`, `requested_end_dt`,
+`timeframe`, `trading_hours`, `symbol`,
 `name`, `bt_id`, `class_name`, `trade_family`, `parameters`, `chart_tf` (chart
 at the backtest timeframe), `chart_1m` (1m chart), `autoload_charts`,
 `prefer_stored` and `tradeseries`. `class_name` is a stored type tag that lets
 applications rebuild the right subclass; `trade_family` is a free-form string an
 application may use to classify its rule families (dhtrader stores and compares
-it but gives it no meaning).
+it but gives it no meaning). `start_dt` and `end_dt` are the range actually
+calculated. `requested_start_dt` and `requested_end_dt` are the range the
+backtest was asked to cover; both are required keyword-only constructor
+arguments (`None` raises `ValueError`), are stored as text, are compared by
+equality, and are never changed by `load_charts()` or `restrict_dates()`.
 
 Construction:
 
@@ -145,11 +150,13 @@ Construction:
   (the list is copied) are rebound to the `bt_id`.
 - `prefer_stored` defaults to false. When it is true, `config_from_storage()`
   looks up a stored backtest with the same `bt_id`. If one is found its stored
-  attributes replace the passed configuration (dates return to text, the symbol
-  to a `Symbol`), `prefer_stored` is reset to false, `incorporate_parameters()`
-  runs once, and charts and TradeSeries are loaded; the method returns `True`.
-  With none found it returns `False` and the passed configuration is kept; more
-  than one match raises. A type that should reuse stored backtests by default
+  attributes replace the passed configuration (dates, including the requested
+  range, return to text, the symbol to a `Symbol`), `prefer_stored` is reset to
+  false, `incorporate_parameters()` runs once, and charts and TradeSeries are
+  loaded; the method returns `True`. With none found it returns `False` and the
+  passed configuration is kept; more than one match raises, and so does a stored
+  backtest that lacks `requested_start_dt` or `requested_end_dt` (`KeyError`,
+  with nothing applied). A type that should reuse stored backtests by default
   declares its own `prefer_stored=True`.
 - When the instance was not configured from storage, `incorporate_parameters()`
   runs from the constructor. Charts then load automatically only when
@@ -182,7 +189,8 @@ Shared behavior:
   within date bounds without changing stored date metadata),
   `count_tradeseries()` and `count_trades()`.
 - `restrict_dates()` narrows the range (it never expands it) and cascades to the
-  charts and every attached TradeSeries. With `update_storage=True` it replaces
+  charts and every attached TradeSeries. It changes only `start_dt` and
+  `end_dt`, not the requested range. With `update_storage=True` it replaces
   the stored backtest and applies the same to the series and their trades.
 - `get_autoclose_time_by_date()` returns five minutes before an early-close
   `Closed` event when that is earlier than the default autoclose time, and

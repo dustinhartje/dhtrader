@@ -7,6 +7,7 @@ import dhtrader.dhtypes as _dht
 from dhtrader import (
     Backtest, Chart, delete_backtests, delete_backtests_by_field,
     delete_trades_by_field, delete_tradeseries_by_field, dt_as_dt,
+    dt_as_str,
     get_backtests_by_field, get_trades_by_field, get_tradeseries_by_field,
     LeanCandle, store_backtests, store_trades, store_tradeseries, Symbol,
     Trade, TradeSeries)
@@ -148,8 +149,17 @@ def create_backtest(start_dt="2099-01-01 00:00:00",
                     prefer_stored=False,
                     tradeseries=None,
                     trade_family=None,
+                    requested_start_dt=None,
+                    requested_end_dt=None,
                     ):
-    """Create a Backtest and validate its attributes and defaults."""
+    """Create a Backtest and validate its attributes and defaults.
+
+    The requested range defaults to start_dt and end_dt when not given.
+    """
+    if requested_start_dt is None:
+        requested_start_dt = start_dt
+    if requested_end_dt is None:
+        requested_end_dt = end_dt
     r = Backtest(start_dt=start_dt,
                  end_dt=end_dt,
                  timeframe=timeframe,
@@ -165,11 +175,15 @@ def create_backtest(start_dt="2099-01-01 00:00:00",
                  prefer_stored=prefer_stored,
                  tradeseries=tradeseries,
                  trade_family=trade_family,
+                 requested_start_dt=requested_start_dt,
+                 requested_end_dt=requested_end_dt,
                  )
     assert isinstance(r.start_dt, str)
     assert r.start_dt == start_dt
     assert isinstance(r.end_dt, str)
     assert r.end_dt == end_dt
+    assert r.requested_start_dt == dt_as_str(requested_start_dt)
+    assert r.requested_end_dt == dt_as_str(requested_end_dt)
     # start_dt and end_dt should be convertible to datetime objects
     assert isinstance(dt_as_dt(r.start_dt), datetime.datetime)
     assert isinstance(dt_as_dt(r.end_dt), datetime.datetime)
@@ -257,6 +271,8 @@ def test_Backtest_create_and_verify_common_methods():
     # __init__
     assert bt.start_dt == "2099-01-01 00:00:00"
     assert bt.end_dt == "2099-02-01 00:00:00"
+    assert bt.requested_start_dt == "2099-01-01 00:00:00"
+    assert bt.requested_end_dt == "2099-02-01 00:00:00"
     assert bt.timeframe == "e1h"
     assert bt.trading_hours == "eth"
     assert bt.symbol.ticker == "ES"
@@ -275,6 +291,7 @@ def test_Backtest_create_and_verify_common_methods():
         "class_name", "end_dt", "name", "parameters",
         "prefer_stored", "start_dt", "symbol", "timeframe",
         "tradeseries", "trading_hours", "trade_family",
+        "requested_start_dt", "requested_end_dt",
     }
     actual_attrs = set(vars(bt).keys())
     added = actual_attrs - expected_attrs
@@ -294,7 +311,9 @@ def test_Backtest_create_and_verify_common_methods():
     # __str__ and __repr__ — exact format (bt_id is deterministic)
     expected_bt_str = (
         "{'start_dt': '2099-01-01 00:00:00', "
-        "'end_dt': '2099-02-01 00:00:00', 'timeframe': 'e1h', "
+        "'end_dt': '2099-02-01 00:00:00', "
+        "'requested_start_dt': '2099-01-01 00:00:00', "
+        "'requested_end_dt': '2099-02-01 00:00:00', 'timeframe': 'e1h', "
         "'trading_hours': 'eth', 'symbol': 'ES', 'name': 'DELETEME', "
         "'bt_id': 'DELETEME', 'class_name': 'BacktestTestDeleteme', "
         "'trade_family': None, "
@@ -322,14 +341,14 @@ def test_Backtest_create_and_verify_common_methods():
     assert parsed["timeframe"] == "e1h"
     # pretty
     assert isinstance(bt.pretty(), str)
-    assert len(bt.pretty().splitlines()) == 22
+    assert len(bt.pretty().splitlines()) == 24
     ts = create_tradeseries()
     tr = create_trade()
     ts.add_trade(tr)
     bt.update_tradeseries(ts, clear_storage=False)
     # With TradeSeries and Trades shown
     assert len(bt.pretty(suppress_tradeseries=False,
-                         suppress_trades=False).splitlines()) == 71
+                         suppress_trades=False).splitlines()) == 73
 
 
 def test_Backtest_trade_family_round_trips_and_affects_equality():
@@ -343,6 +362,61 @@ def test_Backtest_trade_family_round_trips_and_affects_equality():
     assert bt.to_clean_dict()["trade_family"] == (
         "ES.indtag.EMA.e1h.9.reject"
     )
+
+
+def test_Backtest_requested_range_is_required_and_serialized():
+    """The requested range must be given, is stored as text and round-trips.
+
+    Datetime values are normalized to text like start_dt and end_dt, and
+    the requested range can differ from the calculated range.
+    """
+    bt = create_backtest(
+        start_dt="2099-01-02 00:00:00",
+        end_dt="2099-01-30 00:00:00",
+        requested_start_dt=datetime.datetime(2099, 1, 1),
+        requested_end_dt=datetime.datetime(2099, 2, 1),
+    )
+
+    assert bt.requested_start_dt == "2099-01-01 00:00:00"
+    assert bt.requested_end_dt == "2099-02-01 00:00:00"
+    clean = bt.to_clean_dict()
+    assert clean["requested_start_dt"] == "2099-01-01 00:00:00"
+    assert clean["requested_end_dt"] == "2099-02-01 00:00:00"
+    assert clean["start_dt"] == "2099-01-02 00:00:00"
+    assert json.loads(bt.to_json())["requested_end_dt"] == (
+        "2099-02-01 00:00:00"
+    )
+
+
+@pytest.mark.suppress_stdout
+def test_Backtest_requested_range_rejects_missing_values():
+    """Omitting either requested datetime or passing None is an error."""
+    kwargs = {"start_dt": "2099-01-01 00:00:00",
+              "end_dt": "2099-02-01 00:00:00",
+              "timeframe": "e1h",
+              "trading_hours": "eth",
+              "symbol": "ES",
+              "name": "DELETEME",
+              "parameters": {},
+              "autoload_charts": False}
+    with pytest.raises(TypeError):
+        Backtest(**kwargs)
+    with pytest.raises(TypeError):
+        Backtest(**kwargs, requested_start_dt="2099-01-01 00:00:00")
+    with pytest.raises(ValueError, match="requested_start_dt"):
+        Backtest(**kwargs, requested_start_dt=None,
+                 requested_end_dt="2099-02-01 00:00:00")
+    with pytest.raises(ValueError, match="requested_end_dt"):
+        Backtest(**kwargs, requested_start_dt="2099-01-01 00:00:00",
+                 requested_end_dt=None)
+
+
+def test_Backtest_requested_range_affects_equality():
+    """Backtests differing only in the requested range are not equal."""
+    bt = create_backtest()
+    assert bt == create_backtest()
+    assert bt != create_backtest(requested_start_dt="2098-12-01 00:00:00")
+    assert bt != create_backtest(requested_end_dt="2099-03-01 00:00:00")
 
 
 @pytest.mark.storage
@@ -366,6 +440,9 @@ def test_Backtest_load_charts():
     # Confirm start_dt and end_dt were updated based on 1m candle availability
     assert bt.start_dt == "2025-01-01 18:00:00"
     assert bt.end_dt == "2025-01-07 16:59:00"
+    # The requested range is not adjusted by chart availability
+    assert bt.requested_start_dt == "2025-01-01 00:00:00"
+    assert bt.requested_end_dt == "2025-01-07 17:30:00"
 
 
 @pytest.mark.storage
@@ -416,6 +493,8 @@ def test_Backtest_restrict_dates(cleanup_backtest_storage):
                          timeframe="e1h",
                          trading_hours="eth",
                          autoload_charts=True,
+                         requested_start_dt="2024-12-01 00:00:00",
+                         requested_end_dt="2025-02-28 23:59:00",
                          )
     ts1 = create_tradeseries(name=test_name,
                              start_dt="2025-01-01 18:00:00",
@@ -527,6 +606,9 @@ def test_Backtest_restrict_dates(cleanup_backtest_storage):
                       )
     assert bt.start_dt == "2025-01-01 22:00:00"
     assert bt.end_dt == "2025-01-31 16:59:00"
+    # The requested range stays as asked while the calculated range narrows
+    assert bt.requested_start_dt == "2024-12-01 00:00:00"
+    assert bt.requested_end_dt == "2025-02-28 23:59:00"
     assert len(bt.tradeseries) == 1
     assert len(bt.tradeseries[0].trades) == 3
     assert bt.tradeseries[0].trades[0].open_dt == "2025-01-02 12:00:00"
@@ -1012,6 +1094,8 @@ def test_Backtest_store_retrieve_load_tradeseries_and_delete(
     s = s_bt[0]
     r_bt = create_backtest(start_dt=s["start_dt"],
                            end_dt=s["end_dt"],
+                           requested_start_dt=s["requested_start_dt"],
+                           requested_end_dt=s["requested_end_dt"],
                            timeframe=s["timeframe"],
                            trading_hours=s["trading_hours"],
                            symbol=s["symbol"],
@@ -1062,6 +1146,8 @@ def _stored_backtest_kwargs(name, parameters):
     return {
         "start_dt": "2099-01-01 00:00:00",
         "end_dt": "2099-02-01 00:00:00",
+        "requested_start_dt": "2099-01-01 00:00:00",
+        "requested_end_dt": "2099-02-01 00:00:00",
         "timeframe": "e1h",
         "trading_hours": "eth",
         "symbol": "ES",
@@ -1101,6 +1187,8 @@ def test_Backtest_prefer_stored_loads_stored_configuration(
     assert loaded.symbol.ticker == "ES"
     assert isinstance(loaded.start_dt, str)
     assert isinstance(loaded.end_dt, str)
+    assert loaded.requested_start_dt == "2099-01-01 00:00:00"
+    assert loaded.requested_end_dt == "2099-02-01 00:00:00"
     assert loaded.prefer_stored is False
     assert loaded.calls == [
         ("incorporate_parameters", {"a": 1}),
@@ -1156,6 +1244,48 @@ def test_Backtest_default_does_not_read_stored_backtests(
         ("incorporate_parameters", {"a": 99}),
         ("finish_backtest_setup", None),
     ]
+
+
+@pytest.mark.suppress_stdout
+def test_Backtest_config_from_storage_copies_stored_requested_range(
+        monkeypatch):
+    """The stored requested range replaces the one passed in, as text."""
+    bt = create_backtest(name="DELETEME-PSRequestedTest")
+    stored = create_backtest(
+        name="DELETEME-PSRequestedTest",
+        requested_start_dt="2098-06-01 00:00:00",
+        requested_end_dt="2099-06-01 00:00:00",
+    ).to_clean_dict()
+    monkeypatch.setattr(
+        _dht, "get_backtests_by_field", Mock(return_value=[stored]),
+    )
+    monkeypatch.setattr(Backtest, "load_charts", lambda self: None)
+
+    assert bt.config_from_storage() is True
+
+    assert bt.requested_start_dt == "2098-06-01 00:00:00"
+    assert bt.requested_end_dt == "2099-06-01 00:00:00"
+
+
+@pytest.mark.suppress_stdout
+@pytest.mark.parametrize("missing_key", ["requested_start_dt",
+                                         "requested_end_dt"])
+def test_Backtest_config_from_storage_rejects_missing_requested_range(
+        monkeypatch, missing_key):
+    """A stored backtest lacking a requested key raises and applies nothing."""
+    bt = create_backtest(name="DELETEME-PSMissingTest",
+                         parameters={"a": 99})
+    stored = create_backtest(name="DELETEME-PSMissingTest",
+                             parameters={"a": 1}).to_clean_dict()
+    del stored[missing_key]
+    monkeypatch.setattr(
+        _dht, "get_backtests_by_field", Mock(return_value=[stored]),
+    )
+
+    with pytest.raises(KeyError, match=missing_key):
+        bt.config_from_storage()
+
+    assert bt.parameters == {"a": 99}
 
 
 @pytest.mark.suppress_stdout
@@ -1252,6 +1382,8 @@ def test_Backtest_eq_covers_all_attributes(assert_eq_fields_cover_instance):
     bt = Backtest(
         start_dt="2099-01-01 00:00:00",
         end_dt="2099-02-01 00:00:00",
+        requested_start_dt="2099-01-01 00:00:00",
+        requested_end_dt="2099-02-01 00:00:00",
         timeframe="e1h",
         trading_hours="eth",
         symbol=sym,
@@ -1275,6 +1407,8 @@ def test_Backtest_eq_field_sensitivity(run_eq_field_sensitivity):
     obj = Backtest(
         start_dt="2099-01-01 00:00:00",
         end_dt="2099-02-01 00:00:00",
+        requested_start_dt="2099-01-01 00:00:00",
+        requested_end_dt="2099-02-01 00:00:00",
         timeframe="e1h",
         trading_hours="eth",
         symbol=sym,
@@ -1312,6 +1446,8 @@ def test_Backtest_subclass_sub_eq_decides_parameter_equality():
         return ParameterComparingBacktest(
             start_dt="2099-01-01 00:00:00",
             end_dt="2099-02-01 00:00:00",
+            requested_start_dt="2099-01-01 00:00:00",
+            requested_end_dt="2099-02-01 00:00:00",
             timeframe="e1h",
             trading_hours="eth",
             symbol="ES",
