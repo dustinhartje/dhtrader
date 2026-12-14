@@ -4353,8 +4353,6 @@ class Backtest():
                  tradeseries: list = None,
                  trade_family: str = None,
                  *,
-                 start_dt=None,
-                 end_dt=None,
                  requested_start_dt,
                  requested_end_dt,
                  ):
@@ -4370,10 +4368,9 @@ class Backtest():
 
         requested_start_dt and requested_end_dt are keyword-only and
         required, so a caller always states the range being asked for.
-        Either one being None raises ValueError.  start_dt and end_dt are
-        optional keyword-only coverage; omit both for a backtest that has not
-        calculated anything yet, otherwise give both (see
-        commit_calculated_range()).
+        Either one being None raises ValueError.  A new Backtest has no
+        coverage (start_dt and end_dt are None); only
+        commit_calculated_range() sets it.
         """
         for label, requested in (("requested_start_dt", requested_start_dt),
                                  ("requested_end_dt", requested_end_dt)):
@@ -4382,7 +4379,7 @@ class Backtest():
                              f"name={name!r}")
                 raise ValueError(f"{label} is required, got None for "
                                  f"Backtest {name!r}")
-        self.commit_calculated_range(start_dt, end_dt)
+        self.commit_calculated_range(None, None)
         self.requested_start_dt = dt_as_str(requested_start_dt)
         self.requested_end_dt = dt_as_str(requested_end_dt)
         if valid_timeframe(timeframe):
@@ -4630,39 +4627,28 @@ class Backtest():
         self.chart_1m.c_start = first_candle_dt
         self.chart_1m.c_end = last_candle_dt
 
-    def load_lean_candles_1m(self, start_dt=None, end_dt=None):
+    def load_lean_candles_1m(self, start_dt, end_dt):
         """Return open-market 1m LeanCandle objects for this Backtest.
 
-        Candles cover the explicit start_dt to end_dt range when both are
-        given, otherwise this Backtest's coverage (start_dt and end_dt), and
-        are filtered for trading hours and closure events exactly as
-        Chart.load_candles does for a 1m Chart, but are streamed from storage
-        straight into LeanCandle objects for high throughput calculation
-        operations.  Unlike load_charts() this builds no Chart and leaves the
-        Backtest's dates untouched, nor does it attach the result to the
-        Backtest.
+        Candles cover the start_dt to end_dt range, which callers always
+        state because this Backtest has no single range that fits every
+        purpose: the coverage may be empty and the requested range may be
+        wider than the candles available.  They are filtered for trading
+        hours and closure events exactly as Chart.load_candles does for a 1m
+        Chart, but are streamed from storage straight into LeanCandle
+        objects for high throughput calculation operations.  Unlike
+        load_charts() this builds no Chart and leaves the Backtest's dates
+        untouched, nor does it attach the result to the Backtest.
 
         Raises:
-            ValueError: if only one of start_dt and end_dt is given, or if
-                neither is given and the Backtest has no coverage.
+            ValueError: if either start_dt or end_dt is None.
         """
-        if (start_dt is None) != (end_dt is None):
+        if start_dt is None or end_dt is None:
             log.critical(f"{type(self).__name__}.load_lean_candles_1m: "
                          f"bt_id={self.bt_id} start_dt={start_dt!r} and "
-                         f"end_dt={end_dt!r} must both be given or both be "
-                         "None")
-            raise ValueError("start_dt and end_dt must both be given or "
-                             f"both be None, got {start_dt!r} and "
-                             f"{end_dt!r}")
-        if start_dt is None:
-            start_dt = self.start_dt
-            end_dt = self.end_dt
-        if start_dt is None:
-            log.critical(f"{type(self).__name__}.load_lean_candles_1m: "
-                         f"bt_id={self.bt_id} has no coverage to load and "
-                         "no explicit range was given")
-            raise ValueError(f"Backtest {self.bt_id} has no coverage and "
-                             "no explicit range was given")
+                         f"end_dt={end_dt!r} must both be dates")
+            raise ValueError("start_dt and end_dt must both be dates, got "
+                             f"{start_dt!r} and {end_dt!r}")
         load_start = dt_as_str(start_dt)
         load_end = dt_as_str(end_dt)
         candles = get_lean_candles(

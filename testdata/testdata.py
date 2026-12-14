@@ -508,9 +508,7 @@ class Rebuilder():
                     continue
             # Backup files predate the requested range, so their calculated
             # range stands in for it unless the file carries the keys.
-            bts.append(Backtest(start_dt=bt['start_dt'],
-                                end_dt=bt['end_dt'],
-                                requested_start_dt=bt.get(
+            bts.append(Backtest(requested_start_dt=bt.get(
                                     'requested_start_dt', bt['start_dt']),
                                 requested_end_dt=bt.get(
                                     'requested_end_dt', bt['end_dt']),
@@ -525,11 +523,12 @@ class Rebuilder():
                                 prefer_stored=False,
                                 tradeseries=None,
                                 ))
-            if start_dt is not None or end_dt is not None:
-                bts[-1].commit_calculated_range(
-                    start_dt if start_dt is not None else bts[-1].start_dt,
-                    end_dt if end_dt is not None else bts[-1].end_dt,
-                )
+            # The file's coverage is restored through the writer, with any
+            # start_dt or end_dt argument overriding its own side.
+            bts[-1].commit_calculated_range(
+                start_dt if start_dt is not None else bt['start_dt'],
+                end_dt if end_dt is not None else bt['end_dt'],
+            )
             if tradeseries_file is not None:
                 bts[-1].tradeseries = self.rebuild_tradeseries(
                     in_file=tradeseries_file,

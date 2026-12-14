@@ -139,8 +139,8 @@ application may use to classify its rule families (dhtrader stores and compares
 it but gives it no meaning). `start_dt` and `end_dt` are the **committed
 coverage**: the period for which every TradeSeries is fully calculated (not the
 first and last trade dates, because trades are sparse). Both are `None` for a
-backtest that has never completed a calculation, they are optional keyword-only
-constructor arguments (omit both or give both), and only
+backtest that has never completed a calculation, a new backtest always starts
+with no coverage (the constructor takes none), and only
 `commit_calculated_range(start_dt, end_dt)` changes them. It takes two dates or
 two `None` values, stores them as text, and raises `ValueError`, changing
 nothing, if only one is `None` or the start is after the end.
@@ -191,9 +191,9 @@ Shared behavior:
   the requested range (giving only one date raises `ValueError`). The charts'
   own dates are set to the first and last available 1m candle. It never
   changes the backtest's coverage or requested range.
-  `load_lean_candles_1m(start_dt=None, end_dt=None)` reads the same candles as
-  lean objects with no charts, over the explicit range or, by default, the
-  coverage (a `ValueError` if neither exists).
+  `load_lean_candles_1m(start_dt, end_dt)` reads the same candles as
+  lean objects with no charts, over the range given (both dates are required,
+  a `ValueError` for `None`).
 - TradeSeries management: `update_tradeseries(ts)` replaces any series with the
   same `ts_id` (optionally deleting the old one from storage),
   `remove_tradeseries()`, `sort_tradeseries()` (by `ts_id`),

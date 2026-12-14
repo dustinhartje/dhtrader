@@ -152,18 +152,18 @@ def create_backtest(start_dt="2099-01-01 00:00:00",
                     requested_start_dt=None,
                     requested_end_dt=None,
                     ):
-    """Create a Backtest and validate its attributes and defaults.
+    """Create a Backtest, commit its coverage and validate its attributes.
 
     The requested range defaults to start_dt and end_dt when not given, so a
-    Backtest without coverage must pass it explicitly.
+    Backtest without coverage must pass it explicitly.  Giving start_dt and
+    end_dt as None leaves the Backtest with no coverage.
     """
     if requested_start_dt is None:
         requested_start_dt = start_dt
     if requested_end_dt is None:
         requested_end_dt = end_dt
-    r = Backtest(start_dt=start_dt,
-                 end_dt=end_dt,
-                 timeframe=timeframe,
+    # The coverage is committed after construction
+    r = Backtest(timeframe=timeframe,
                  trading_hours=trading_hours,
                  symbol=symbol,
                  name=name,
@@ -179,10 +179,9 @@ def create_backtest(start_dt="2099-01-01 00:00:00",
                  requested_start_dt=requested_start_dt,
                  requested_end_dt=requested_end_dt,
                  )
-    if start_dt is None:
-        assert r.start_dt is None
-        assert r.end_dt is None
-    else:
+    assert (r.start_dt, r.end_dt) == (None, None)
+    if start_dt is not None:
+        r.commit_calculated_range(start_dt, end_dt)
         assert isinstance(r.start_dt, str)
         assert r.start_dt == start_dt
         assert isinstance(r.end_dt, str)
@@ -396,9 +395,7 @@ def test_Backtest_requested_range_is_required_and_serialized():
 @pytest.mark.suppress_stdout
 def test_Backtest_requested_range_rejects_missing_values():
     """Omitting either requested datetime or passing None is an error."""
-    kwargs = {"start_dt": "2099-01-01 00:00:00",
-              "end_dt": "2099-02-01 00:00:00",
-              "timeframe": "e1h",
+    kwargs = {"timeframe": "e1h",
               "trading_hours": "eth",
               "symbol": "ES",
               "name": "DELETEME",
@@ -433,8 +430,11 @@ def create_uncovered_backtest(**overrides):
 
 
 @pytest.mark.suppress_stdout
-def test_Backtest_coverage_is_optional_and_none_together():
-    """Omitting the coverage gives None for both, serialized as null."""
+def test_Backtest_new_backtest_has_no_coverage():
+    """A new Backtest has None for both coverage dates, serialized as null.
+
+    The constructor takes no coverage, so supplying one is a TypeError.
+    """
     bt = Backtest(timeframe="e1h", trading_hours="eth", symbol="ES",
                   name="DELETEME", parameters={},
                   requested_start_dt="2099-01-01 00:00:00",
@@ -448,6 +448,13 @@ def test_Backtest_coverage_is_optional_and_none_together():
     assert clean["requested_start_dt"] == "2099-01-01 00:00:00"
     assert bt == create_uncovered_backtest(class_name="Backtest")
     assert bt != create_backtest(class_name="Backtest")
+    with pytest.raises(TypeError):
+        Backtest(timeframe="e1h", trading_hours="eth", symbol="ES",
+                 name="DELETEME", parameters={},
+                 requested_start_dt="2099-01-01 00:00:00",
+                 requested_end_dt="2099-02-01 00:00:00",
+                 start_dt="2099-01-01 00:00:00",
+                 end_dt="2099-02-01 00:00:00")
 
 
 @pytest.mark.suppress_stdout
@@ -482,10 +489,6 @@ def test_Backtest_commit_calculated_range_rejects_bad_ranges(
 
     with pytest.raises(ValueError, match="Coverage"):
         bt.commit_calculated_range(start_dt, end_dt)
-    with pytest.raises(ValueError, match="Coverage"):
-        create_backtest(start_dt=start_dt, end_dt=end_dt,
-                        requested_start_dt="2099-01-01 00:00:00",
-                        requested_end_dt="2099-02-01 00:00:00")
 
     assert (bt.start_dt, bt.end_dt) == before
 
@@ -669,17 +672,20 @@ def test_Backtest_load_charts_explicit_range_overrides_requested():
 
 @pytest.mark.suppress_stdout
 def test_Backtest_load_ranges_reject_partial_or_missing_range():
-    """A loader needs both explicit dates, or coverage to fall back on."""
+    """A chart load needs both dates or none; a lean load needs both."""
     covered = create_backtest(start_dt="2099-01-02 00:00:00",
                               end_dt="2099-01-06 00:00:00")
-    uncovered = create_uncovered_backtest()
 
     with pytest.raises(ValueError, match="both be given"):
         covered.load_charts(start_dt="2099-01-02 00:00:00")
-    with pytest.raises(ValueError, match="both be given"):
-        covered.load_lean_candles_1m(end_dt="2099-01-06 00:00:00")
-    with pytest.raises(ValueError, match="has no coverage"):
-        uncovered.load_lean_candles_1m()
+    with pytest.raises(TypeError):
+        covered.load_lean_candles_1m()
+    with pytest.raises(ValueError, match="must both be dates"):
+        covered.load_lean_candles_1m(start_dt=None,
+                                     end_dt="2099-01-06 00:00:00")
+    with pytest.raises(ValueError, match="must both be dates"):
+        covered.load_lean_candles_1m(start_dt="2099-01-02 00:00:00",
+                                     end_dt=None)
 
 
 @pytest.mark.storage
@@ -701,7 +707,8 @@ def test_Backtest_load_lean_candles_1m_matches_chart():
     charted.load_charts(start_dt=bounds["start_dt"],
                         end_dt=bounds["end_dt"])
     lean_backtest = create_backtest(**bounds)
-    lean_candles = lean_backtest.load_lean_candles_1m()
+    lean_candles = lean_backtest.load_lean_candles_1m(
+        start_dt=bounds["start_dt"], end_dt=bounds["end_dt"])
     assert len(lean_candles) == 3030
     assert lean_candles == [LeanCandle.from_candle(c)
                             for c in charted.chart_1m.c_candles]
@@ -713,8 +720,8 @@ def test_Backtest_load_lean_candles_1m_matches_chart():
 
 @pytest.mark.storage
 @pytest.mark.suppress_stdout
-def test_Backtest_load_lean_candles_1m_explicit_range_overrides_coverage():
-    """An explicit range is read instead of the coverage.
+def test_Backtest_load_lean_candles_1m_ignores_coverage_and_request():
+    """The explicit range is read whatever the coverage or request is.
 
     Storage Usage: load_lean_candles_1m.
     """
@@ -1410,8 +1417,6 @@ class _SetupOrderBacktest(Backtest):
 def _stored_backtest_kwargs(name, parameters):
     """Return Backtest keyword arguments for a test backtest named name."""
     return {
-        "start_dt": "2099-01-01 00:00:00",
-        "end_dt": "2099-02-01 00:00:00",
         "requested_start_dt": "2099-01-01 00:00:00",
         "requested_end_dt": "2099-02-01 00:00:00",
         "timeframe": "e1h",
@@ -1441,6 +1446,8 @@ def test_Backtest_prefer_stored_loads_stored_configuration(
     monkeypatch.setattr(_SetupOrderBacktest, "load_charts",
                         lambda self: None)
     stored = Backtest(**_stored_backtest_kwargs(test_name, {"a": 1}))
+    stored.commit_calculated_range("2099-01-01 00:00:00",
+                                   "2099-02-01 00:00:00")
     store_backtests([stored])
 
     loaded = _SetupOrderBacktest(
@@ -1646,8 +1653,6 @@ def test_Backtest_eq_covers_all_attributes(assert_eq_fields_cover_instance):
         ticker="ES", name="ES", leverage_ratio=50.0, tick_size=0.25,
     )
     bt = Backtest(
-        start_dt="2099-01-01 00:00:00",
-        end_dt="2099-02-01 00:00:00",
         requested_start_dt="2099-01-01 00:00:00",
         requested_end_dt="2099-02-01 00:00:00",
         timeframe="e1h",
@@ -1671,8 +1676,6 @@ def test_Backtest_eq_field_sensitivity(run_eq_field_sensitivity):
         ticker="ES", name="ES", leverage_ratio=50.0, tick_size=0.25,
     )
     obj = Backtest(
-        start_dt="2099-01-01 00:00:00",
-        end_dt="2099-02-01 00:00:00",
         requested_start_dt="2099-01-01 00:00:00",
         requested_end_dt="2099-02-01 00:00:00",
         timeframe="e1h",
@@ -1710,8 +1713,6 @@ def test_Backtest_subclass_sub_eq_decides_parameter_equality():
 
     def make(a):
         return ParameterComparingBacktest(
-            start_dt="2099-01-01 00:00:00",
-            end_dt="2099-02-01 00:00:00",
             requested_start_dt="2099-01-01 00:00:00",
             requested_end_dt="2099-02-01 00:00:00",
             timeframe="e1h",

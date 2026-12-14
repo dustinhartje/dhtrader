@@ -675,9 +675,7 @@ def test_Backtest_TradeSeries_and_Trade_integrity_checks(
     cleanup_dhstore_storage(orphan_backtest_name,
                             orphan_ts_name,
                             orphan_trade_name)
-    bt_orphan = Backtest(start_dt="2099-01-01 00:00:00",
-                         end_dt="2099-01-02 00:00:00",
-                         timeframe="e1h",
+    bt_orphan = Backtest(timeframe="e1h",
                          trading_hours="eth",
                          symbol="ES",
                          name=orphan_backtest_name,
