@@ -4583,22 +4583,31 @@ class Backtest():
         self.start_dt = new_start
         self.end_dt = new_end
 
-    def load_charts(self):
-        """Load the Chart for this Backtest based on its datetimes and symbol.
+    def load_charts(self, start_dt=None, end_dt=None):
+        """Load the Chart for this Backtest based on its range and symbol.
 
         This is the base data for calculating trades.  Charts load the
-        committed coverage, or the requested range for a backtest with no
-        coverage yet.  A backtest with coverage also has it restricted to the
-        earliest and latest 1m candles available from storage to prevent
-        future calculation gaps; one without stays without.
-        requested_start_dt and requested_end_dt are left unchanged.
+        explicit start_dt and end_dt range when both are given, otherwise
+        the requested range.  Each Chart's own dates are set to the earliest
+        and latest 1m candles available from storage.  The Backtest's
+        coverage (start_dt and end_dt) and requested range are left
+        unchanged.
+
+        Raises:
+            ValueError: if only one of start_dt and end_dt is given.
         """
-        if self.start_dt is None:
-            load_start = self.requested_start_dt
-            load_end = self.requested_end_dt
-        else:
-            load_start = self.start_dt
-            load_end = self.end_dt
+        if (start_dt is None) != (end_dt is None):
+            log.critical(f"{type(self).__name__}.load_charts: bt_id="
+                         f"{self.bt_id} start_dt={start_dt!r} and end_dt="
+                         f"{end_dt!r} must both be given or both be None")
+            raise ValueError("start_dt and end_dt must both be given or "
+                             f"both be None, got {start_dt!r} and "
+                             f"{end_dt!r}")
+        if start_dt is None:
+            start_dt = self.requested_start_dt
+            end_dt = self.requested_end_dt
+        load_start = dt_as_str(start_dt)
+        load_end = dt_as_str(end_dt)
         # Build candle charts, retrieving candles from storage
         self.chart_tf = Chart(c_timeframe=self.timeframe,
                               c_trading_hours=self.trading_hours,
@@ -4615,28 +4624,50 @@ class Backtest():
                               autoload=True)
         first_candle_dt = self.chart_1m.c_candles[0].c_datetime
         last_candle_dt = self.chart_1m.c_candles[-1].c_datetime
-        # Limit the coverage of the Backtest based on existing candles
-        if self.start_dt is not None:
-            self.commit_calculated_range(first_candle_dt, last_candle_dt)
-        # And adjust the chart timeframes to match the loaded candles
+        # Adjust the chart timeframes to match the loaded candles
         self.chart_tf.c_start = first_candle_dt
         self.chart_tf.c_end = last_candle_dt
         self.chart_1m.c_start = first_candle_dt
         self.chart_1m.c_end = last_candle_dt
 
-    def load_lean_candles_1m(self):
+    def load_lean_candles_1m(self, start_dt=None, end_dt=None):
         """Return open-market 1m LeanCandle objects for this Backtest.
 
-        Candles covering this Backtest's start_dt to end_dt and are filtered
-        for trading hours and closure events exactly as Chart.load_candles
-        does for a 1m Chart, but are streamed from storage straight into
-        LeanCandle objects for high throughput calculation operations.  Unlike
-        load_charts() this builds no Chart and leaves start_dt and end_dt
-        untouched, nor does it attach the result to the Backtest.
+        Candles cover the explicit start_dt to end_dt range when both are
+        given, otherwise this Backtest's coverage (start_dt and end_dt), and
+        are filtered for trading hours and closure events exactly as
+        Chart.load_candles does for a 1m Chart, but are streamed from storage
+        straight into LeanCandle objects for high throughput calculation
+        operations.  Unlike load_charts() this builds no Chart and leaves the
+        Backtest's dates untouched, nor does it attach the result to the
+        Backtest.
+
+        Raises:
+            ValueError: if only one of start_dt and end_dt is given, or if
+                neither is given and the Backtest has no coverage.
         """
+        if (start_dt is None) != (end_dt is None):
+            log.critical(f"{type(self).__name__}.load_lean_candles_1m: "
+                         f"bt_id={self.bt_id} start_dt={start_dt!r} and "
+                         f"end_dt={end_dt!r} must both be given or both be "
+                         "None")
+            raise ValueError("start_dt and end_dt must both be given or "
+                             f"both be None, got {start_dt!r} and "
+                             f"{end_dt!r}")
+        if start_dt is None:
+            start_dt = self.start_dt
+            end_dt = self.end_dt
+        if start_dt is None:
+            log.critical(f"{type(self).__name__}.load_lean_candles_1m: "
+                         f"bt_id={self.bt_id} has no coverage to load and "
+                         "no explicit range was given")
+            raise ValueError(f"Backtest {self.bt_id} has no coverage and "
+                             "no explicit range was given")
+        load_start = dt_as_str(start_dt)
+        load_end = dt_as_str(end_dt)
         candles = get_lean_candles(
-            start_epoch=dt_to_epoch(self.start_dt),
-            end_epoch=dt_to_epoch(self.end_dt),
+            start_epoch=dt_to_epoch(load_start),
+            end_epoch=dt_to_epoch(load_end),
             timeframe="1m",
             symbol=self.symbol.ticker,
         )
@@ -4647,8 +4678,8 @@ class Backtest():
             candles=candles,
             trading_hours=self.trading_hours,
             events=events,
-            start_dt=self.start_dt,
-            end_dt=self.end_dt,
+            start_dt=load_start,
+            end_dt=load_end,
         )
 
     def delete_from_storage(self,

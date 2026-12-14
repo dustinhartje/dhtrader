@@ -544,14 +544,16 @@ def test_Backtest_load_charts_without_coverage_uses_requested_range():
 @pytest.mark.storage
 @pytest.mark.suppress_stdout
 def test_Backtest_load_charts():
-    """Verify load_charts retrieves candles.
+    """Verify load_charts retrieves candles over the requested range.
 
     Storage Usage: load_charts.
     """
-    bt = create_backtest(start_dt="2025-01-01 00:00:00",
-                         end_dt="2025-01-07 17:30:00",
+    bt = create_backtest(start_dt="2025-01-02 00:00:00",
+                         end_dt="2025-01-06 00:00:00",
                          timeframe="e1h",
-                         trading_hours="eth")
+                         trading_hours="eth",
+                         requested_start_dt="2025-01-01 00:00:00",
+                         requested_end_dt="2025-01-07 17:30:00")
     # Confirm charts have not been populated
     assert bt.chart_1m is None
     assert bt.chart_tf is None
@@ -559,12 +561,50 @@ def test_Backtest_load_charts():
     bt.load_charts()
     assert len(bt.chart_1m.c_candles) == 5520
     assert len(bt.chart_tf.c_candles) == 92
-    # Confirm start_dt and end_dt were updated based on 1m candle availability
-    assert bt.start_dt == "2025-01-01 18:00:00"
-    assert bt.end_dt == "2025-01-07 16:59:00"
-    # The requested range is not adjusted by chart availability
+    # The charts are limited to the candles available in the requested range
+    assert bt.chart_1m.c_start == "2025-01-01 18:00:00"
+    assert bt.chart_1m.c_end == "2025-01-07 16:59:00"
+    assert bt.chart_tf.c_start == "2025-01-01 18:00:00"
+    assert bt.chart_tf.c_end == "2025-01-07 16:59:00"
+    # Neither the coverage nor the requested range is adjusted
+    assert bt.start_dt == "2025-01-02 00:00:00"
+    assert bt.end_dt == "2025-01-06 00:00:00"
     assert bt.requested_start_dt == "2025-01-01 00:00:00"
     assert bt.requested_end_dt == "2025-01-07 17:30:00"
+
+
+@pytest.mark.storage
+@pytest.mark.suppress_stdout
+def test_Backtest_load_charts_explicit_range_overrides_requested():
+    """An explicit range is loaded instead of the requested range.
+
+    Storage Usage: load_charts.
+    """
+    bt = create_backtest(start_dt=None, end_dt=None,
+                         requested_start_dt="2025-01-01 00:00:00",
+                         requested_end_dt="2025-01-07 17:30:00")
+
+    bt.load_charts(start_dt="2025-01-06 00:00:00",
+                   end_dt="2025-01-07 17:30:00")
+
+    assert bt.chart_1m.c_start == "2025-01-06 00:00:00"
+    assert bt.chart_1m.c_end == "2025-01-07 16:59:00"
+    assert (bt.start_dt, bt.end_dt) == (None, None)
+
+
+@pytest.mark.suppress_stdout
+def test_Backtest_load_ranges_reject_partial_or_missing_range():
+    """A loader needs both explicit dates, or coverage to fall back on."""
+    covered = create_backtest(start_dt="2099-01-02 00:00:00",
+                              end_dt="2099-01-06 00:00:00")
+    uncovered = create_uncovered_backtest()
+
+    with pytest.raises(ValueError, match="both be given"):
+        covered.load_charts(start_dt="2099-01-02 00:00:00")
+    with pytest.raises(ValueError, match="both be given"):
+        covered.load_lean_candles_1m(end_dt="2099-01-06 00:00:00")
+    with pytest.raises(ValueError, match="has no coverage"):
+        uncovered.load_lean_candles_1m()
 
 
 @pytest.mark.storage
@@ -583,7 +623,8 @@ def test_Backtest_load_lean_candles_1m_matches_chart():
               "timeframe": "e1h",
               "trading_hours": "eth"}
     charted = create_backtest(**bounds)
-    charted.load_charts()
+    charted.load_charts(start_dt=bounds["start_dt"],
+                        end_dt=bounds["end_dt"])
     lean_backtest = create_backtest(**bounds)
     lean_candles = lean_backtest.load_lean_candles_1m()
     assert len(lean_candles) == 3030
@@ -593,6 +634,31 @@ def test_Backtest_load_lean_candles_1m_matches_chart():
     assert lean_backtest.chart_tf is None
     assert lean_backtest.start_dt == bounds["start_dt"]
     assert lean_backtest.end_dt == bounds["end_dt"]
+
+
+@pytest.mark.storage
+@pytest.mark.suppress_stdout
+def test_Backtest_load_lean_candles_1m_explicit_range_overrides_coverage():
+    """An explicit range is read instead of the coverage.
+
+    Storage Usage: load_lean_candles_1m.
+    """
+    bt = create_backtest(start_dt="2025-11-26 00:00:00",
+                         end_dt="2025-11-30 23:59:00",
+                         timeframe="e1h",
+                         trading_hours="eth")
+
+    narrow = bt.load_lean_candles_1m(start_dt="2025-11-26 00:00:00",
+                                     end_dt="2025-11-26 23:59:00")
+    from_request = create_backtest(
+        start_dt=None, end_dt=None, timeframe="e1h", trading_hours="eth",
+        requested_start_dt="2025-01-01 00:00:00",
+        requested_end_dt="2025-01-07 17:30:00",
+    ).load_lean_candles_1m(start_dt="2025-11-26 00:00:00",
+                           end_dt="2025-11-26 23:59:00")
+
+    assert 0 < len(narrow) < 3030
+    assert narrow == from_request
 
 
 @pytest.mark.storage
@@ -614,10 +680,11 @@ def test_Backtest_restrict_dates(cleanup_backtest_storage):
                          end_dt="2025-01-31 16:59:00",
                          timeframe="e1h",
                          trading_hours="eth",
-                         autoload_charts=True,
                          requested_start_dt="2024-12-01 00:00:00",
                          requested_end_dt="2025-02-28 23:59:00",
                          )
+    # Load the charts over the coverage rather than the wider requested range
+    bt.load_charts(start_dt=bt.start_dt, end_dt=bt.end_dt)
     ts1 = create_tradeseries(name=test_name,
                              start_dt="2025-01-01 18:00:00",
                              end_dt="2025-01-31 16:59:00",

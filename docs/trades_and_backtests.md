@@ -185,11 +185,14 @@ it returns `NotImplemented` for other types.
 
 Shared behavior:
 
-- `load_charts()` builds the timeframe and 1m charts from storage, over the
-  coverage or, for a backtest with no coverage, the requested range. A
-  backtest with coverage then has its `start_dt` and `end_dt` **clamped** to
-  the first and last available 1m candle so a calculation cannot run over
-  missing data; the charts' own dates are updated to match.
+- `load_charts(start_dt=None, end_dt=None)` builds the timeframe and 1m charts
+  from storage, over the explicit range when both dates are given, otherwise
+  the requested range (giving only one date raises `ValueError`). The charts'
+  own dates are set to the first and last available 1m candle. It never
+  changes the backtest's coverage or requested range.
+  `load_lean_candles_1m(start_dt=None, end_dt=None)` reads the same candles as
+  lean objects with no charts, over the explicit range or, by default, the
+  coverage (a `ValueError` if neither exists).
 - TradeSeries management: `update_tradeseries(ts)` replaces any series with the
   same `ts_id` (optionally deleting the old one from storage),
   `remove_tradeseries()`, `sort_tradeseries()` (by `ts_id`),
