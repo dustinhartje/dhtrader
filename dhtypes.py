@@ -4804,50 +4804,77 @@ class Backtest():
 
         Removes Trades outside the new range.  Pass update_storage=True to
         also persist the changes (destructive).  Typically used to clean up
-        failed partial runs or to analyze a targeted sub-range.  Only the
-        committed coverage (start_dt and end_dt) narrows; requested_start_dt
-        and requested_end_dt keep the range originally asked for.
+        failed partial runs or to analyze a targeted sub-range.  The new range
+        becomes both the committed coverage (start_dt and end_dt) and the
+        requested range, recording the trimmed range as the new intent.
+
+        Every range check runs before anything changes, so a rejected call
+        leaves the Backtest, its charts and its TradeSeries untouched.  With
+        update_storage=True the narrower Backtest is stored before any stored
+        TradeSeries or Trades are trimmed, so a stored Backtest never claims
+        more than its stored TradeSeries hold and an interrupted run can be
+        repeated with the same dates.
 
         Raises:
             ValueError: if the backtest has no coverage or the new range is
-                not inside it.
+                not inside the coverage of the Backtest and the range of
+                every loaded Chart and attached TradeSeries.
         """
         if self.start_dt is None:
             log.critical(f"{type(self).__name__}.restrict_dates: bt_id="
                          f"{self.bt_id} has no coverage to restrict")
             raise ValueError(f"Backtest {self.bt_id} has no coverage to "
                              "restrict")
-        os = dt_as_dt(self.start_dt)
-        oe = dt_as_dt(self.end_dt)
-        ns = dt_as_dt(new_start_dt)
-        ne = dt_as_dt(new_end_dt)
+        new_start = dt_as_str(new_start_dt)
+        new_end = dt_as_str(new_end_dt)
+        ns = dt_as_dt(new_start)
+        ne = dt_as_dt(new_end)
         # Ensure new dates don't expand the daterange, they should only reduce
         # or keep unchanged
-        if ns < os:
+        if ns < dt_as_dt(self.start_dt):
             raise ValueError(f"new_start_dt {new_start_dt} cannot be earlier "
                              f"than the current self.start_dt {self.start_dt}")
-        if ne > oe:
+        if ne > dt_as_dt(self.end_dt):
             raise ValueError(f"new_end_dt {new_end_dt} cannot be later "
                              f"than the current self.end_dt {self.end_dt}")
-        # Update Backtest start and end dates and optionally store
-        self.commit_calculated_range(new_start_dt, new_end_dt)
+        # Check the charts and each TradeSeries up front so a failure there
+        # cannot leave the Backtest trimmed while they are not
+        for chart in (self.chart_tf, self.chart_1m):
+            if chart is not None and (ns < dt_as_dt(chart.c_start)
+                                      or ne > dt_as_dt(chart.c_end)):
+                raise ValueError(
+                    f"new range {new_start} to {new_end} is not inside "
+                    f"the {chart.c_timeframe} chart range {chart.c_start} "
+                    f"to {chart.c_end}")
+        for ts in self.tradeseries:
+            if (ns < dt_as_dt(ts.start_dt)
+                    or ne > dt_as_dt(ts.end_dt)):
+                raise ValueError(
+                    f"new range {new_start} to {new_end} is not inside "
+                    f"TradeSeries {ts.ts_id} range {ts.start_dt} to "
+                    f"{ts.end_dt}")
+        # Commit the new coverage and request together, then store the
+        # narrower Backtest before the stored TradeSeries are trimmed
+        self.commit_calculated_range(new_start, new_end)
+        self.requested_start_dt = new_start
+        self.requested_end_dt = new_end
         if update_storage:
             self.delete_from_storage(
                 include_tradeseries=False, include_trades=False)
             _dhstore('store_backtests', backtests=[self])
         # Update the attached Charts for the new dates as well if loaded
         if self.chart_tf is not None:
-            self.chart_tf.restrict_dates(new_start_dt=new_start_dt,
-                                         new_end_dt=new_end_dt,
+            self.chart_tf.restrict_dates(new_start_dt=new_start,
+                                         new_end_dt=new_end,
                                          )
         if self.chart_1m is not None:
-            self.chart_1m.restrict_dates(new_start_dt=new_start_dt,
-                                         new_end_dt=new_end_dt,
+            self.chart_1m.restrict_dates(new_start_dt=new_start,
+                                         new_end_dt=new_end,
                                          )
         # Update all attached TradeSeries
         for ts in self.tradeseries:
-            ts.restrict_dates(new_start_dt=new_start_dt,
-                              new_end_dt=new_end_dt,
+            ts.restrict_dates(new_start_dt=new_start,
+                              new_end_dt=new_end,
                               update_storage=update_storage,
                               )
 

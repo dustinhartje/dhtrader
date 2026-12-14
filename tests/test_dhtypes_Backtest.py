@@ -523,6 +523,81 @@ def test_Backtest_restrict_dates_requires_coverage():
     assert (bt.start_dt, bt.end_dt) == (None, None)
 
 
+@pytest.mark.suppress_stdout
+def test_Backtest_restrict_dates_sets_coverage_and_requested_range():
+    """A trim makes the new range both the coverage and the request."""
+    bt = create_backtest(requested_start_dt="2098-12-01 00:00:00",
+                         requested_end_dt="2099-03-01 00:00:00")
+    ts = create_tradeseries()
+    ts.add_trade(create_trade(open_dt="2099-01-02 12:00:00"))
+    ts.add_trade(create_trade(open_dt="2099-01-20 12:00:00"))
+    bt.update_tradeseries(ts, clear_storage=False)
+
+    bt.restrict_dates(new_start_dt="2099-01-10 00:00:00",
+                      new_end_dt="2099-01-25 00:00:00")
+
+    assert (bt.start_dt, bt.end_dt) == (
+        "2099-01-10 00:00:00", "2099-01-25 00:00:00")
+    assert (bt.requested_start_dt, bt.requested_end_dt) == (
+        "2099-01-10 00:00:00", "2099-01-25 00:00:00")
+    assert [t.open_dt for t in bt.tradeseries[0].trades] == [
+        "2099-01-20 12:00:00"]
+
+
+@pytest.mark.suppress_stdout
+@pytest.mark.parametrize("series_range", [
+    ("2099-01-15 00:00:00", "2099-02-01 00:00:00"),
+    ("2099-01-01 00:00:00", "2099-01-20 00:00:00"),
+])
+def test_Backtest_restrict_dates_rejection_changes_nothing(series_range):
+    """A range a TradeSeries cannot take leaves every object untouched."""
+    bt = create_backtest()
+    ts = create_tradeseries(start_dt=series_range[0], end_dt=series_range[1])
+    ts.add_trade(create_trade(open_dt="2099-01-16 12:00:00"))
+    bt.update_tradeseries(ts, clear_storage=False)
+    before = (bt.start_dt, bt.end_dt, bt.requested_start_dt,
+              bt.requested_end_dt)
+
+    with pytest.raises(ValueError, match="TradeSeries"):
+        bt.restrict_dates(new_start_dt="2099-01-05 00:00:00",
+                          new_end_dt="2099-01-25 00:00:00")
+
+    assert before == (bt.start_dt, bt.end_dt, bt.requested_start_dt,
+                      bt.requested_end_dt)
+    assert (ts.start_dt, ts.end_dt) == series_range
+    assert len(ts.trades) == 1
+
+
+@pytest.mark.suppress_stdout
+def test_Backtest_restrict_dates_stores_backtest_before_trimming_series(
+        monkeypatch):
+    """The narrower Backtest is stored before stored Trades are removed."""
+    bt = create_backtest()
+    ts = create_tradeseries()
+    ts.add_trade(create_trade(open_dt="2099-01-02 12:00:00"))
+    bt.update_tradeseries(ts, clear_storage=False)
+    calls = []
+    monkeypatch.setattr(
+        _dht, "_dhstore",
+        lambda name, *args, **kwargs: calls.append(name),
+    )
+    monkeypatch.setattr(
+        _dht, "delete_backtests_by_field",
+        lambda *args, **kwargs: calls.append("delete_backtest"),
+    )
+    monkeypatch.setattr(
+        _dht, "delete_trades",
+        lambda *args, **kwargs: calls.append("delete_trades"),
+    )
+
+    bt.restrict_dates(new_start_dt="2099-01-10 00:00:00",
+                      new_end_dt="2099-01-25 00:00:00",
+                      update_storage=True)
+
+    assert calls == ["delete_backtest", "store_backtests",
+                     "store_tradeseries", "delete_trades"]
+
+
 @pytest.mark.storage
 @pytest.mark.suppress_stdout
 def test_Backtest_load_charts_without_coverage_uses_requested_range():
@@ -795,9 +870,9 @@ def test_Backtest_restrict_dates(cleanup_backtest_storage):
                       )
     assert bt.start_dt == "2025-01-01 22:00:00"
     assert bt.end_dt == "2025-01-31 16:59:00"
-    # The requested range stays as asked while the calculated range narrows
-    assert bt.requested_start_dt == "2024-12-01 00:00:00"
-    assert bt.requested_end_dt == "2025-02-28 23:59:00"
+    # The requested range becomes the trimmed range along with the coverage
+    assert bt.requested_start_dt == "2025-01-01 22:00:00"
+    assert bt.requested_end_dt == "2025-01-31 16:59:00"
     assert len(bt.tradeseries) == 1
     assert len(bt.tradeseries[0].trades) == 3
     assert bt.tradeseries[0].trades[0].open_dt == "2025-01-02 12:00:00"
@@ -934,6 +1009,8 @@ def test_Backtest_restrict_dates(cleanup_backtest_storage):
                                      value=bt.bt_id)[0]
     assert bt_load["start_dt"] == "2025-01-03 12:00:00"
     assert bt_load["end_dt"] == "2025-01-31 16:59:00"
+    assert bt_load["requested_start_dt"] == "2025-01-03 12:00:00"
+    assert bt_load["requested_end_dt"] == "2025-01-31 16:59:00"
     ts_load = get_tradeseries_by_field(field="bt_id",
                                        value=bt.bt_id,
                                        include_trades=True)

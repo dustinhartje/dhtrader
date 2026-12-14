@@ -147,7 +147,8 @@ nothing, if only one is `None` or the start is after the end.
 `requested_start_dt` and `requested_end_dt` are the range the
 backtest was asked to cover; both are required keyword-only constructor
 arguments (`None` raises `ValueError`), are stored as text, are compared by
-equality, and are never changed by `load_charts()` or `restrict_dates()`.
+equality, and are never changed by `load_charts()`. Only `restrict_dates()`
+changes them, to the trimmed range.
 
 Construction:
 
@@ -202,9 +203,13 @@ Shared behavior:
   `count_tradeseries()` and `count_trades()`.
 - `restrict_dates()` narrows the coverage (it never expands it, and it raises
   `ValueError` for a backtest with no coverage) and cascades to the
-  charts and every attached TradeSeries. It changes only `start_dt` and
-  `end_dt`, not the requested range. With `update_storage=True` it replaces
-  the stored backtest and applies the same to the series and their trades.
+  charts and every attached TradeSeries. The new range also becomes the
+  requested range, recording the trimmed range as the new intent. Every range
+  check (the backtest, each loaded chart and each TradeSeries) runs before
+  anything changes, so a rejected call leaves everything untouched. With
+  `update_storage=True` it stores the narrower backtest first and only then
+  trims the stored series and their trades, so a stored backtest never claims
+  more than its series hold and an interrupted run can be repeated.
 - `get_autoclose_time_by_date()` returns five minutes before an early-close
   `Closed` event when that is earlier than the default autoclose time, and
   `close_if_past_autoclose()` is a failsafe that closes a trade at the previous
