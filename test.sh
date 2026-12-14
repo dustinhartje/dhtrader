@@ -9,6 +9,7 @@ for a in "$@"; do
         echo "To run a single test file: test.sh tests/test_file.py"
         echo "To run a single test: test.sh tests/test_file.py::test_name"
         echo "To run only fast tests: test.sh -f"
+        echo "To show only failures and the 50 slowest tests: test.sh -Q"
         echo "To run only specific marks: test.sh -m 'storage'"
         echo "To run only without specific marks: test.sh -m 'not storage'"
         echo ""
@@ -18,12 +19,17 @@ for a in "$@"; do
 done
 
 FILTER_NOT_SLOW=false
+QUIET_OUTPUT=false
 ARGS=()
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -f)
             FILTER_NOT_SLOW=true
+            shift
+            ;;
+        -Q)
+            QUIET_OUTPUT=true
             shift
             ;;
         *)
@@ -38,7 +44,14 @@ if [ "$FILTER_NOT_SLOW" = true ]; then
     EXTRA_MARKS+=("-m" "not slow")
 fi
 
-pytest -sv -rA --tb=short --durations=0 --show-capture=stdout "${EXTRA_MARKS[@]}" "${ARGS[@]}"
+EXTRA_ARGS=()
+if [ "$QUIET_OUTPUT" = true ]; then
+    # Later options override the defaults below; -v/-vv in ARGS can still
+    # restore detail.
+    EXTRA_ARGS+=("-q" "-rfE" "--durations=50")
+fi
+
+pytest -sv -rA --tb=short --durations=0 --show-capture=stdout "${EXTRA_MARKS[@]}" "${EXTRA_ARGS[@]}" "${ARGS[@]}"
 PYTEST_EXIT_CODE=$?
 
 ls tests/hide_* &>/dev/null
