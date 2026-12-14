@@ -136,8 +136,15 @@ at the backtest timeframe), `chart_1m` (1m chart), `autoload_charts`,
 `prefer_stored` and `tradeseries`. `class_name` is a stored type tag that lets
 applications rebuild the right subclass; `trade_family` is a free-form string an
 application may use to classify its rule families (dhtrader stores and compares
-it but gives it no meaning). `start_dt` and `end_dt` are the range actually
-calculated. `requested_start_dt` and `requested_end_dt` are the range the
+it but gives it no meaning). `start_dt` and `end_dt` are the **committed
+coverage**: the period for which every TradeSeries is fully calculated (not the
+first and last trade dates, because trades are sparse). Both are `None` for a
+backtest that has never completed a calculation, they are optional keyword-only
+constructor arguments (omit both or give both), and only
+`commit_calculated_range(start_dt, end_dt)` changes them. It takes two dates or
+two `None` values, stores them as text, and raises `ValueError`, changing
+nothing, if only one is `None` or the start is after the end.
+`requested_start_dt` and `requested_end_dt` are the range the
 backtest was asked to cover; both are required keyword-only constructor
 arguments (`None` raises `ValueError`), are stored as text, are compared by
 equality, and are never changed by `load_charts()` or `restrict_dates()`.
@@ -150,8 +157,9 @@ Construction:
   (the list is copied) are rebound to the `bt_id`.
 - `prefer_stored` defaults to false. When it is true, `config_from_storage()`
   looks up a stored backtest with the same `bt_id`. If one is found its stored
-  attributes replace the passed configuration (dates, including the requested
-  range, return to text, the symbol to a `Symbol`), `prefer_stored` is reset to
+  attributes replace the passed configuration (the coverage is restored through
+  `commit_calculated_range()`, so a stored `null` coverage stays `None`; the
+  requested range returns to text, the symbol to a `Symbol`), `prefer_stored` is reset to
   false, `incorporate_parameters()` runs once, and charts and TradeSeries are
   loaded; the method returns `True`. With none found it returns `False` and the
   passed configuration is kept; more than one match raises, and so does a stored
@@ -177,10 +185,11 @@ it returns `NotImplemented` for other types.
 
 Shared behavior:
 
-- `load_charts()` builds the timeframe and 1m charts from storage and then
-  **clamps** `start_dt` and `end_dt` to the first and last available 1m candle
-  so a calculation cannot run over missing data. It updates the charts' own
-  dates to match.
+- `load_charts()` builds the timeframe and 1m charts from storage, over the
+  coverage or, for a backtest with no coverage, the requested range. A
+  backtest with coverage then has its `start_dt` and `end_dt` **clamped** to
+  the first and last available 1m candle so a calculation cannot run over
+  missing data; the charts' own dates are updated to match.
 - TradeSeries management: `update_tradeseries(ts)` replaces any series with the
   same `ts_id` (optionally deleting the old one from storage),
   `remove_tradeseries()`, `sort_tradeseries()` (by `ts_id`),
@@ -188,7 +197,8 @@ Shared behavior:
   attached; can be restricted to specific series ids and to trades opening
   within date bounds without changing stored date metadata),
   `count_tradeseries()` and `count_trades()`.
-- `restrict_dates()` narrows the range (it never expands it) and cascades to the
+- `restrict_dates()` narrows the coverage (it never expands it, and it raises
+  `ValueError` for a backtest with no coverage) and cascades to the
   charts and every attached TradeSeries. It changes only `start_dt` and
   `end_dt`, not the requested range. With `update_storage=True` it replaces
   the stored backtest and applies the same to the series and their trades.

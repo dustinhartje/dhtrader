@@ -525,10 +525,11 @@ class Rebuilder():
                                 prefer_stored=False,
                                 tradeseries=None,
                                 ))
-            if start_dt is not None:
-                bts[-1].start_dt = start_dt
-            if end_dt is not None:
-                bts[-1].end_dt = end_dt
+            if start_dt is not None or end_dt is not None:
+                bts[-1].commit_calculated_range(
+                    start_dt if start_dt is not None else bts[-1].start_dt,
+                    end_dt if end_dt is not None else bts[-1].end_dt,
+                )
             if tradeseries_file is not None:
                 bts[-1].tradeseries = self.rebuild_tradeseries(
                     in_file=tradeseries_file,

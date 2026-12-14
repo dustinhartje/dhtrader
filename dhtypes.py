@@ -4264,12 +4264,13 @@ class Backtest():
     the specific rules of the backtests being performed.
 
     Attributes:
-        start_dt (str or datetime): Beginning of the time period actually
-            calculated, which may be earlier than the first trade datetime.
-            load_charts() moves it to the first available 1m candle and
-            restrict_dates() can narrow it.
-        end_dt (str or datetime): End of the time period actually
-            calculated, adjusted the same way as start_dt
+        start_dt (str or None): Beginning of the committed coverage, the
+            period for which every TradeSeries is fully calculated.  This is
+            not the first trade datetime because trades are sparse.  None,
+            together with end_dt, for a backtest that has never completed a
+            calculation.  Only commit_calculated_range() changes it.
+        end_dt (str or None): End of the committed coverage, handled like
+            start_dt.
         requested_start_dt (str or datetime): Beginning of the time period
             this backtest was asked to cover.  Unlike start_dt it is never
             adjusted by load_charts() or restrict_dates(); only the code that
@@ -4338,8 +4339,6 @@ class Backtest():
     })
 
     def __init__(self,
-                 start_dt,
-                 end_dt,
                  timeframe: str,
                  trading_hours: str,
                  symbol,
@@ -4354,6 +4353,8 @@ class Backtest():
                  tradeseries: list = None,
                  trade_family: str = None,
                  *,
+                 start_dt=None,
+                 end_dt=None,
                  requested_start_dt,
                  requested_end_dt,
                  ):
@@ -4368,9 +4369,11 @@ class Backtest():
         attributes a subclass sets after calling it.
 
         requested_start_dt and requested_end_dt are keyword-only and
-        required, so a caller always states the range being asked for rather
-        than inheriting start_dt and end_dt, which describe the calculated
-        range.  Either one being None raises ValueError.
+        required, so a caller always states the range being asked for.
+        Either one being None raises ValueError.  start_dt and end_dt are
+        optional keyword-only coverage; omit both for a backtest that has not
+        calculated anything yet, otherwise give both (see
+        commit_calculated_range()).
         """
         for label, requested in (("requested_start_dt", requested_start_dt),
                                  ("requested_end_dt", requested_end_dt)):
@@ -4379,8 +4382,7 @@ class Backtest():
                              f"name={name!r}")
                 raise ValueError(f"{label} is required, got None for "
                                  f"Backtest {name!r}")
-        self.start_dt = dt_as_str(start_dt)
-        self.end_dt = dt_as_str(end_dt)
+        self.commit_calculated_range(start_dt, end_dt)
         self.requested_start_dt = dt_as_str(requested_start_dt)
         self.requested_end_dt = dt_as_str(requested_end_dt)
         if valid_timeframe(timeframe):
@@ -4551,37 +4553,76 @@ class Backtest():
             indent=4,
             )
 
+    def commit_calculated_range(self, start_dt, end_dt):
+        """Set the committed coverage; the only code that changes it.
+
+        The coverage is the period for which every TradeSeries is fully
+        calculated, so callers commit it only after the work it describes is
+        verified.  Both values are datetimes or strings, or both are None to
+        say nothing has been calculated.  They are stored as text.
+
+        Raises:
+            ValueError: if only one value is None or start_dt is after
+                end_dt.  Nothing is changed in that case.
+        """
+        class_name = type(self).__name__
+        if (start_dt is None) != (end_dt is None):
+            log.critical(f"{class_name}.commit_calculated_range: start_dt="
+                         f"{start_dt!r} and end_dt={end_dt!r} must both be "
+                         "None or both be dates")
+            raise ValueError("Coverage start_dt and end_dt must both be "
+                             f"None or both be dates, got {start_dt!r} and "
+                             f"{end_dt!r}")
+        new_start = dt_as_str(start_dt)
+        new_end = dt_as_str(end_dt)
+        if new_start is not None and dt_as_dt(new_start) > dt_as_dt(new_end):
+            log.critical(f"{class_name}.commit_calculated_range: start_dt="
+                         f"{new_start} is after end_dt={new_end}")
+            raise ValueError(f"Coverage start_dt {new_start} cannot be "
+                             f"after end_dt {new_end}")
+        self.start_dt = new_start
+        self.end_dt = new_end
+
     def load_charts(self):
         """Load the Chart for this Backtest based on its datetimes and symbol.
 
-        This is the base data for calculating trades.  Also restricts the
-        Backtest's start_dt/end_dt (the calculated range) to match the
+        This is the base data for calculating trades.  Charts load the
+        committed coverage, or the requested range for a backtest with no
+        coverage yet.  A backtest with coverage also has it restricted to the
         earliest and latest 1m candles available from storage to prevent
-        future calculation gaps.  requested_start_dt and requested_end_dt are
-        left unchanged.
+        future calculation gaps; one without stays without.
+        requested_start_dt and requested_end_dt are left unchanged.
         """
+        if self.start_dt is None:
+            load_start = self.requested_start_dt
+            load_end = self.requested_end_dt
+        else:
+            load_start = self.start_dt
+            load_end = self.end_dt
         # Build candle charts, retrieving candles from storage
         self.chart_tf = Chart(c_timeframe=self.timeframe,
                               c_trading_hours=self.trading_hours,
                               c_symbol=self.symbol,
-                              c_start=self.start_dt,
-                              c_end=self.end_dt,
+                              c_start=load_start,
+                              c_end=load_end,
                               autoload=True,
                               )
         self.chart_1m = Chart(c_timeframe="1m",
                               c_trading_hours=self.trading_hours,
                               c_symbol=self.symbol,
-                              c_start=self.start_dt,
-                              c_end=self.end_dt,
+                              c_start=load_start,
+                              c_end=load_end,
                               autoload=True)
-        # Limit the timeframe of the Backtest based on existing candles
-        self.start_dt = self.chart_1m.c_candles[0].c_datetime
-        self.end_dt = self.chart_1m.c_candles[-1].c_datetime
-        # And adjust the chart timeframes to match the Backtest
-        self.chart_tf.c_start = self.start_dt
-        self.chart_tf.c_end = self.end_dt
-        self.chart_1m.c_start = self.start_dt
-        self.chart_1m.c_end = self.end_dt
+        first_candle_dt = self.chart_1m.c_candles[0].c_datetime
+        last_candle_dt = self.chart_1m.c_candles[-1].c_datetime
+        # Limit the coverage of the Backtest based on existing candles
+        if self.start_dt is not None:
+            self.commit_calculated_range(first_candle_dt, last_candle_dt)
+        # And adjust the chart timeframes to match the loaded candles
+        self.chart_tf.c_start = first_candle_dt
+        self.chart_tf.c_end = last_candle_dt
+        self.chart_1m.c_start = first_candle_dt
+        self.chart_1m.c_end = last_candle_dt
 
     def load_lean_candles_1m(self):
         """Return open-market 1m LeanCandle objects for this Backtest.
@@ -4733,9 +4774,18 @@ class Backtest():
         Removes Trades outside the new range.  Pass update_storage=True to
         also persist the changes (destructive).  Typically used to clean up
         failed partial runs or to analyze a targeted sub-range.  Only the
-        calculated range (start_dt and end_dt) narrows; requested_start_dt
+        committed coverage (start_dt and end_dt) narrows; requested_start_dt
         and requested_end_dt keep the range originally asked for.
+
+        Raises:
+            ValueError: if the backtest has no coverage or the new range is
+                not inside it.
         """
+        if self.start_dt is None:
+            log.critical(f"{type(self).__name__}.restrict_dates: bt_id="
+                         f"{self.bt_id} has no coverage to restrict")
+            raise ValueError(f"Backtest {self.bt_id} has no coverage to "
+                             "restrict")
         os = dt_as_dt(self.start_dt)
         oe = dt_as_dt(self.end_dt)
         ns = dt_as_dt(new_start_dt)
@@ -4749,8 +4799,7 @@ class Backtest():
             raise ValueError(f"new_end_dt {new_end_dt} cannot be later "
                              f"than the current self.end_dt {self.end_dt}")
         # Update Backtest start and end dates and optionally store
-        self.start_dt = dt_as_str(new_start_dt)
-        self.end_dt = dt_as_str(new_end_dt)
+        self.commit_calculated_range(new_start_dt, new_end_dt)
         if update_storage:
             self.delete_from_storage(
                 include_tradeseries=False, include_trades=False)
@@ -4869,7 +4918,10 @@ class Backtest():
         Retrieves the stored backtest with the same bt_id and copies its
         attributes onto this object, restoring dates (including
         requested_start_dt and requested_end_dt) to str and the symbol to
-        a Symbol, then runs incorporate_parameters().  Optionally provide a
+        a Symbol, then runs incorporate_parameters().  The coverage is
+        restored through commit_calculated_range(), so a stored backtest that
+        never completed a calculation keeps start_dt and end_dt as None.
+        Optionally provide a
         bt_id if the stored bt_id differs from this one.  Optionally also
         load charts and any TradeSeries (and their attached Trade() objects)
         matching by bt_id and ts_id respectively.
@@ -4932,17 +4984,15 @@ class Backtest():
             'autoload_charts',  # Behavior flag if present
         }
 
-        # Apply all stored attributes except excluded ones
+        # Apply all stored attributes except excluded ones; the coverage goes
+        # through its writer so it is validated and stored as text
+        self.commit_calculated_range(bt["start_dt"], bt["end_dt"])
         for key, value in bt.items():
-            if key in EXCLUDE_FROM_RESTORE:
+            if key in EXCLUDE_FROM_RESTORE or key in ("start_dt", "end_dt"):
                 continue
             setattr(self, key, value)
 
         # Stored documents hold plain values, so restore the proper types
-        if not isinstance(self.start_dt, str):
-            self.start_dt = dt_as_str(self.start_dt)
-        if not isinstance(self.end_dt, str):
-            self.end_dt = dt_as_str(self.end_dt)
         if not isinstance(self.requested_start_dt, str):
             self.requested_start_dt = dt_as_str(self.requested_start_dt)
         if not isinstance(self.requested_end_dt, str):

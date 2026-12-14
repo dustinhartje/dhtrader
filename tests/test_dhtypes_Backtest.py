@@ -154,7 +154,8 @@ def create_backtest(start_dt="2099-01-01 00:00:00",
                     ):
     """Create a Backtest and validate its attributes and defaults.
 
-    The requested range defaults to start_dt and end_dt when not given.
+    The requested range defaults to start_dt and end_dt when not given, so a
+    Backtest without coverage must pass it explicitly.
     """
     if requested_start_dt is None:
         requested_start_dt = start_dt
@@ -178,15 +179,19 @@ def create_backtest(start_dt="2099-01-01 00:00:00",
                  requested_start_dt=requested_start_dt,
                  requested_end_dt=requested_end_dt,
                  )
-    assert isinstance(r.start_dt, str)
-    assert r.start_dt == start_dt
-    assert isinstance(r.end_dt, str)
-    assert r.end_dt == end_dt
+    if start_dt is None:
+        assert r.start_dt is None
+        assert r.end_dt is None
+    else:
+        assert isinstance(r.start_dt, str)
+        assert r.start_dt == start_dt
+        assert isinstance(r.end_dt, str)
+        assert r.end_dt == end_dt
+        # start_dt and end_dt should be convertible to datetime objects
+        assert isinstance(dt_as_dt(r.start_dt), datetime.datetime)
+        assert isinstance(dt_as_dt(r.end_dt), datetime.datetime)
     assert r.requested_start_dt == dt_as_str(requested_start_dt)
     assert r.requested_end_dt == dt_as_str(requested_end_dt)
-    # start_dt and end_dt should be convertible to datetime objects
-    assert isinstance(dt_as_dt(r.start_dt), datetime.datetime)
-    assert isinstance(dt_as_dt(r.end_dt), datetime.datetime)
     assert isinstance(r.timeframe, str)
     assert r.timeframe == timeframe
     assert isinstance(r.name, str)
@@ -417,6 +422,123 @@ def test_Backtest_requested_range_affects_equality():
     assert bt == create_backtest()
     assert bt != create_backtest(requested_start_dt="2098-12-01 00:00:00")
     assert bt != create_backtest(requested_end_dt="2099-03-01 00:00:00")
+
+
+def create_uncovered_backtest(**overrides):
+    """Create a Backtest that has never completed a calculation."""
+    return create_backtest(start_dt=None, end_dt=None,
+                           requested_start_dt="2099-01-01 00:00:00",
+                           requested_end_dt="2099-02-01 00:00:00",
+                           **overrides)
+
+
+@pytest.mark.suppress_stdout
+def test_Backtest_coverage_is_optional_and_none_together():
+    """Omitting the coverage gives None for both, serialized as null."""
+    bt = Backtest(timeframe="e1h", trading_hours="eth", symbol="ES",
+                  name="DELETEME", parameters={},
+                  requested_start_dt="2099-01-01 00:00:00",
+                  requested_end_dt="2099-02-01 00:00:00")
+
+    assert bt.start_dt is None
+    assert bt.end_dt is None
+    clean = bt.to_clean_dict()
+    assert clean["start_dt"] is None
+    assert clean["end_dt"] is None
+    assert clean["requested_start_dt"] == "2099-01-01 00:00:00"
+    assert bt == create_uncovered_backtest(class_name="Backtest")
+    assert bt != create_backtest(class_name="Backtest")
+
+
+@pytest.mark.suppress_stdout
+def test_Backtest_commit_calculated_range_sets_text_or_none():
+    """The writer stores text for dates and None for both when told so."""
+    bt = create_uncovered_backtest()
+
+    bt.commit_calculated_range(datetime.datetime(2099, 1, 5, 18),
+                               "2099-01-20 16:59:00")
+    assert (bt.start_dt, bt.end_dt) == ("2099-01-05 18:00:00",
+                                        "2099-01-20 16:59:00")
+    bt.commit_calculated_range("2099-01-05 18:00:00", "2099-01-05 18:00:00")
+    assert (bt.start_dt, bt.end_dt) == ("2099-01-05 18:00:00",
+                                        "2099-01-05 18:00:00")
+    bt.commit_calculated_range(None, None)
+    assert (bt.start_dt, bt.end_dt) == (None, None)
+    assert bt.requested_start_dt == "2099-01-01 00:00:00"
+    assert bt.requested_end_dt == "2099-02-01 00:00:00"
+
+
+@pytest.mark.suppress_stdout
+@pytest.mark.parametrize("start_dt, end_dt", [
+    ("2099-01-05 18:00:00", None),
+    (None, "2099-01-20 16:59:00"),
+    ("2099-01-20 16:59:00", "2099-01-05 18:00:00"),
+])
+def test_Backtest_commit_calculated_range_rejects_bad_ranges(
+        start_dt, end_dt):
+    """A lone None or a start after the end raises and changes nothing."""
+    bt = create_backtest()
+    before = (bt.start_dt, bt.end_dt)
+
+    with pytest.raises(ValueError, match="Coverage"):
+        bt.commit_calculated_range(start_dt, end_dt)
+    with pytest.raises(ValueError, match="Coverage"):
+        create_backtest(start_dt=start_dt, end_dt=end_dt,
+                        requested_start_dt="2099-01-01 00:00:00",
+                        requested_end_dt="2099-02-01 00:00:00")
+
+    assert (bt.start_dt, bt.end_dt) == before
+
+
+@pytest.mark.suppress_stdout
+@pytest.mark.parametrize("stored_coverage", [
+    (None, None),
+    ("2099-01-05 18:00:00", "2099-01-20 16:59:00"),
+])
+def test_Backtest_config_from_storage_restores_stored_coverage(
+        monkeypatch, stored_coverage):
+    """Stored coverage, including null, replaces the passed coverage."""
+    bt = create_backtest(name="DELETEME-PSCoverageTest")
+    stored = create_backtest(name="DELETEME-PSCoverageTest").to_clean_dict()
+    stored["start_dt"], stored["end_dt"] = stored_coverage
+    monkeypatch.setattr(
+        _dht, "get_backtests_by_field", Mock(return_value=[stored]),
+    )
+    monkeypatch.setattr(Backtest, "load_charts", lambda self: None)
+
+    assert bt.config_from_storage() is True
+
+    assert (bt.start_dt, bt.end_dt) == stored_coverage
+
+
+@pytest.mark.suppress_stdout
+def test_Backtest_restrict_dates_requires_coverage():
+    """A backtest with no coverage has nothing to restrict."""
+    bt = create_uncovered_backtest()
+
+    with pytest.raises(ValueError, match="no coverage"):
+        bt.restrict_dates(new_start_dt="2099-01-05 00:00:00",
+                          new_end_dt="2099-01-10 00:00:00")
+
+    assert (bt.start_dt, bt.end_dt) == (None, None)
+
+
+@pytest.mark.storage
+@pytest.mark.suppress_stdout
+def test_Backtest_load_charts_without_coverage_uses_requested_range():
+    """Charts load over the requested range and no coverage is invented.
+
+    Storage Usage: load_charts.
+    """
+    bt = create_backtest(start_dt=None, end_dt=None,
+                         requested_start_dt="2025-01-01 00:00:00",
+                         requested_end_dt="2025-01-07 17:30:00")
+
+    bt.load_charts()
+
+    assert len(bt.chart_1m.c_candles) == 5520
+    assert (bt.start_dt, bt.end_dt) == (None, None)
+    assert bt.chart_1m.c_candles[0].c_datetime == "2025-01-01 18:00:00"
 
 
 @pytest.mark.storage
