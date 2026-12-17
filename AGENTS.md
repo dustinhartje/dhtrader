@@ -94,6 +94,14 @@ After editing:
 2. For all edited text files, run `validate-file-quality.sh <file>`.
 3. Fix violations before presenting changes.
 
+## Test Time Mocking
+
+- Never patch `sleep`, `monotonic` or `time` on a module's `time` attribute in
+  tests; that changes the shared `time` module for every thread, including
+  pymongo's background monitors. Use the `module_time` fixture in
+  `tests/conftest.py`. Follow
+  [Mocking time in tests](CODING_STANDARDS.md#mocking-time-in-tests).
+
 ## New Data Class Checklist
 
 When creating any new data class (one that is stored, retrieved,

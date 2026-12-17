@@ -2,8 +2,42 @@
 
 import contextlib
 import io
+import time
 
 import pytest
+
+
+class _TimeModuleProxy:
+    """Stand-in for the `time` module that overrides chosen functions."""
+
+    def __init__(self, replacements):
+        self.replacements = replacements
+
+    def __getattr__(self, name):
+        try:
+            return self.replacements[name]
+        except KeyError:
+            return getattr(time, name)
+
+
+@pytest.fixture
+def module_time(monkeypatch):
+    """Replace `time` functions as seen by one module only.
+
+    Patching an attribute such as `module.time.sleep` changes the shared
+    `time` module for every thread in the process, including pymongo's
+    background monitors, which then call the mock too. Call the returned
+    function with a module and keyword replacements, for example
+    `module_time(lib_module, sleep=MagicMock())`, to swap that module's
+    `time` reference for a proxy instead.
+    """
+    def patch_module_time(module, **replacements):
+        current = module.time
+        if isinstance(current, _TimeModuleProxy):
+            replacements = {**current.replacements, **replacements}
+        monkeypatch.setattr(module, "time", _TimeModuleProxy(replacements))
+
+    return patch_module_time
 
 
 def assert_eq_fields_cover_instance(obj):

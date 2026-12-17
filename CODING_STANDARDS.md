@@ -123,6 +123,15 @@ the whitespace command above. Read-only inspection, tests, linters, and
 validation scripts may use terminal tools; commands that modify files
 must follow the same editing rule.
 
+### Mocking time in tests
+
+Never patch `sleep`, `monotonic` or `time` on a module's `time` attribute (for
+example `monkeypatch.setattr(module.time, "sleep", mock)`). That changes the
+shared `time` module for every thread in the process, including pymongo's
+background monitors, which then call the mock and break assertions at random.
+Use the `module_time` fixture in `tests/conftest.py`, which replaces only the
+named module's `time` reference.
+
 ## String interpolation
 
 - Prefer f-strings for Python value interpolation in new and changed code,

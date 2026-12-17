@@ -41,6 +41,12 @@
 - Use `python3` to run Python scripts
 - Use `/env/bin/activate` to activate the virtual environment when appropriate
 
+# Test time mocking
+- Never patch `sleep`, `monotonic` or `time` on a module's `time` attribute
+	in tests (it changes the shared `time` module for every thread). Use the
+	`module_time` fixture in `tests/conftest.py`. See
+	[Mocking time in tests](../CODING_STANDARDS.md#mocking-time-in-tests).
+
 # Agent tools
 - Never use Pylance or Pylance MCP tools, including through skills.
 	Use direct file inspection, repository tools, and runtime tests instead.
