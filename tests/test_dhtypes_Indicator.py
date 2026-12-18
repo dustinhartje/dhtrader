@@ -116,7 +116,6 @@ def test_Indicator_calculated_spotcheck_ES_eth_5m_EMA_close_l20_s2():
         ind_calced)
 
 
-@pytest.mark.slow
 @pytest.mark.storage
 @pytest.mark.suppress_stdout
 def test_Indicator_storage_spotcheck_ES_eth_5m_EMA_close_l20_s2():
@@ -178,7 +177,6 @@ def test_Indicator_calculated_spotcheck_ES_eth_5m_EMA_close_l9_s2():
         ind_calced)
 
 
-@pytest.mark.slow
 @pytest.mark.storage
 @pytest.mark.suppress_stdout
 def test_Indicator_storage_spotcheck_ES_eth_5m_EMA_close_l9_s2():
@@ -258,7 +256,6 @@ def test_Indicator_calculated_spotcheck_ES_eth_15m_EMA_close_l9_s2():
         ind_calced)
 
 
-@pytest.mark.slow
 @pytest.mark.storage
 @pytest.mark.suppress_stdout
 def test_Indicator_storage_spotcheck_ES_eth_15m_EMA_close_l9_s2():
@@ -337,7 +334,6 @@ def test_Indicator_calculated_spotcheck_ES_eth_15m_EMA_close_l20_s2():
         ind_calced)
 
 
-@pytest.mark.slow
 @pytest.mark.storage
 @pytest.mark.suppress_stdout
 def test_Indicator_storage_spotcheck_ES_eth_15m_EMA_close_l20_s2():
