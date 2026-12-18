@@ -2340,34 +2340,23 @@ def get_backtests_by_field(field: str,
 
 def store_backtests(backtests: list,
                     collection: str = COLLECTIONS["backtests"],
-                    include_tradeseries: bool = False,
-                    include_trades: bool = False,
                     ):
     """Store one or more Backtest() objects in central storage.
+
+    Only the Backtest documents are written; their TradeSeries and Trades are
+    stored with store_tradeseries() and store_trades().  This allows partial
+    serialization of large objects to avoid memory usage spikes during storage
+    operations due to all objects being included in a every storage operation.
 
     Args:
         backtests: List of Backtest objects to store
         collection: MongoDB collection name for backtests
-        include_tradeseries: If True, also stores all tradeseries from each
-                            backtest
-        include_trades: If True, also stores all trades (requires
-                       include_tradeseries=True)
 
     Returns:
-        List of storage results, with tradeseries_result included if
-        include_tradeseries=True
-
-    Raises:
-        ValueError: If include_trades=True but include_tradeseries=False
+        List of storage results, one per Backtest, each including its bt_id
     """
-    # Validate arguments
-    if include_trades and not include_tradeseries:
-        raise ValueError("include_trades=True requires "
-                         "include_tradeseries=True")
-
     log.info(f"Storing {len(backtests)} Backtests in "
-             f"collection={collection} include_tradeseries="
-             f"{include_tradeseries} include_trades={include_trades}")
+             f"collection={collection}")
 
     result = []
     for bt in backtests:
@@ -2375,21 +2364,6 @@ def store_backtests(backtests: list,
                                        collection=collection,
                                        )
         bt_result["bt_id"] = bt.bt_id
-
-        # Optionally store tradeseries from this backtest
-        if include_tradeseries and len(bt.tradeseries) > 0:
-            log.info(f"include_tradeseries=True, storing "
-                     f"{len(bt.tradeseries)} tradeseries from "
-                     f"bt_id={bt.bt_id}")
-            ts_result = store_tradeseries(series=bt.tradeseries,
-                                          include_trades=include_trades,
-                                          )
-            bt_result["tradeseries_result"] = ts_result
-        elif include_tradeseries:
-            log.info(f"include_tradeseries=True but bt_id={bt.bt_id} has no "
-                     "tradeseries to store")
-            bt_result["tradeseries_result"] = []
-
         result.append(bt_result)
 
     log.info(f"Storage complete, {len(result)} backtests written")

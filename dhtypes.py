@@ -1347,13 +1347,16 @@ class Chart():
         Converts datetime and other non-serializable types to
         strings for portability.
         """
-        working = deepcopy(self.__dict__)
+        # The Candles are never copied: they are replaced below by either a
+        # placeholder or dicts built from the live Candles.
+        working = {k: None if k == "c_candles" else deepcopy(v)
+                   for k, v in self.__dict__.items()}
         if suppress_candles:
             num = len(self.c_candles)
             clean_cans = [f"{num} Candles suppressed for output sanity"]
         else:
             clean_cans = []
-            for c in working["c_candles"]:
+            for c in self.c_candles:
                 clean_cans.append(c.to_clean_dict())
         working["c_candles"] = clean_cans
         working["c_symbol"] = working["c_symbol"].ticker
@@ -3647,11 +3650,14 @@ class TradeSeries():
         Converts datetime and other non-serializable types to
         strings for portability.
         """
-        working = deepcopy(self.__dict__)
         # trade_configurations (if set) is an implementation-repo-managed,
         # transient in-memory attribute used during backtest/analysis
         # workflows and must never be persisted in a TradeSeries document.
-        working.pop("trade_configurations", None)
+        # The Trades are never copied: they are replaced below by either a
+        # placeholder or dicts built from the live Trades.
+        working = {k: None if k == "trades" else deepcopy(v)
+                   for k, v in self.__dict__.items()
+                   if k != "trade_configurations"}
         clean_trades = []
         if suppress_trades:
             num = len(self.trades)
@@ -4477,7 +4483,11 @@ class Backtest():
         Converts datetime and other non-serializable types to
         strings for portability.
         """
-        working = deepcopy(self.__dict__)
+        # The TradeSeries and Charts are never copied: they are replaced
+        # below by either placeholders or dicts built from the live objects.
+        working = {k: None if k in ("tradeseries", "chart_tf", "chart_1m")
+                   else deepcopy(v)
+                   for k, v in self.__dict__.items()}
         working["symbol"] = working["symbol"].ticker
         if suppress_charts:
             working["chart_tf"] = "Chart suppressed for output sanity"

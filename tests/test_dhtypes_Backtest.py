@@ -5,7 +5,7 @@ import pytest
 from unittest.mock import Mock
 import dhtrader.dhtypes as _dht
 from dhtrader import (
-    Backtest, Chart, delete_backtests, delete_backtests_by_field,
+    Backtest, Candle, Chart, delete_backtests, delete_backtests_by_field,
     delete_trades_by_field, delete_tradeseries_by_field, dt_as_dt,
     dt_as_str,
     get_backtests_by_field, get_trades_by_field, get_tradeseries_by_field,
@@ -990,7 +990,8 @@ def test_Backtest_restrict_dates(cleanup_backtest_storage):
                                ts_id=ts1.ts_id,
                                ))
     bt.update_tradeseries(ts1)
-    store_backtests([bt], include_tradeseries=True, include_trades=True)
+    store_backtests([bt])
+    store_tradeseries(bt.tradeseries, include_trades=True)
     bt_load = get_backtests_by_field(field="bt_id",
                                      value=bt.bt_id)[0]
     assert bt_load["start_dt"] == "2025-01-01 18:00:00"
@@ -1728,3 +1729,50 @@ def test_Backtest_subclass_sub_eq_decides_parameter_equality():
 
     assert make(1) == make(1)
     assert make(1) != make(2)
+
+
+def _forbid_copies(monkeypatch):
+    """Make any deepcopy of a Trade or Candle fail the test."""
+    def refuse(self, memo):
+        raise AssertionError(f"{type(self).__name__} was deep-copied")
+
+    monkeypatch.setattr(Trade, "__deepcopy__", refuse, raising=False)
+    monkeypatch.setattr(Candle, "__deepcopy__", refuse, raising=False)
+
+
+def test_serialization_does_not_copy_trades_or_candles(monkeypatch):
+    """Backtest, TradeSeries and Chart serialize without copying their
+    Trades or Candles, whether those are suppressed or included."""
+    candle = Candle(c_datetime="2099-01-02 12:00:00", c_timeframe="1m",
+                    c_open=5000, c_high=5005, c_low=4995, c_close=5002,
+                    c_volume=10, c_symbol="ES")
+    chart = Chart(c_timeframe="1m", c_trading_hours="rth", c_symbol="ES",
+                  c_start="2099-01-02 12:00:00",
+                  c_end="2099-01-02 12:10:00", autoload=False)
+    chart.add_candle(candle)
+    ts = create_tradeseries()
+    ts.add_trade(create_trade())
+    bt = create_backtest(chart_1m=chart, tradeseries=[ts])
+    suppressed = bt.to_clean_dict()
+    included = bt.to_clean_dict(suppress_tradeseries=False,
+                                suppress_trades=False,
+                                suppress_charts=False,
+                                suppress_chart_candles=False)
+
+    _forbid_copies(monkeypatch)
+
+    assert bt.to_clean_dict() == suppressed
+    assert bt.to_clean_dict(suppress_tradeseries=False,
+                            suppress_trades=False,
+                            suppress_charts=False,
+                            suppress_chart_candles=False) == included
+    assert ts.to_clean_dict(suppress_trades=False)["trades"][0][
+        "open_dt"] == "2099-01-02 12:00:00"
+    assert chart.to_clean_dict(suppress_candles=False)["c_candles"][0][
+        "c_datetime"] == "2099-01-02 12:00:00"
+    assert list(suppressed) == list(included)
+    assert suppressed["tradeseries"] == [
+        "1 Tradeseries suppressed for output sanity"]
+    assert suppressed["chart_1m"] == "Chart suppressed for output sanity"
+    assert included["tradeseries"][0]["trades"][0]["name"] == "DELETEME"
+    assert included["chart_1m"]["c_candles"][0]["c_open"] == 5000

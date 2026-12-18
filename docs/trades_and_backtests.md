@@ -233,7 +233,7 @@ Writes:
 
 | Object | Function | Behavior |
 |---|---|---|
-| Backtest | `store_backtests()` | Replaces the document with the same `bt_id`, inserting it if absent. Optionally also stores attached TradeSeries (`include_tradeseries`) and their Trades (`include_trades`, which requires `include_tradeseries`, else `ValueError`). |
+| Backtest | `store_backtests()` | Replaces the document with the same `bt_id`, inserting it if absent. It writes only the Backtest document; attached TradeSeries and Trades are written with `store_tradeseries()` and `store_trades()`. |
 | TradeSeries | `store_tradeseries()` | Replaces the document with the same `ts_id`, inserting if absent. The stored series document holds only a placeholder in place of its trades; pass `include_trades=True` to store the Trades themselves. |
 | Trade | `store_trades()` | Unordered bulk write that replaces the stored document matching **all** of `open_dt`, `direction`, `name`, `version`, `symbol`, `ts_id` and `bt_id`, inserting if none matches. `trade_id` is not part of the match, so re-storing an equivalent trade replaces the document including its `trade_id`. A trade with an empty `trade_id` raises `ValueError`. It returns only the trades confirmed written; when the database reports a write-concern error it returns an empty list because success cannot be confirmed. |
 

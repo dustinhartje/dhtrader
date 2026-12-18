@@ -703,9 +703,8 @@ def test_Backtest_TradeSeries_and_Trade_integrity_checks(
         name=orphan_trade_name,
         ts_id=ts_orphan.ts_id, bt_id=ts_orphan.bt_id))
     bt_orphan.tradeseries = [ts_orphan]
-    store_backtests([bt_orphan],
-                    include_tradeseries=True,
-                    include_trades=True)
+    store_backtests([bt_orphan])
+    store_tradeseries(bt_orphan.tradeseries, include_trades=True)
     r = review_trades(bt_id=bt,
                       check_integrity=True,
                       list_issues=True)
