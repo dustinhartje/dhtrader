@@ -1374,6 +1374,68 @@ def check_integrity_unique_fields(
     }
 
 
+def check_integrity_duplicate_trades(
+        collection: str = COLLECTIONS["trades"],
+        bt_id: str = None,
+        ts_id: str = None,
+        ):
+    """Check that no two stored Trades share the same ts_id and open_dt.
+
+    Optionally restricts the check to the Trades of one bt_id or one ts_id
+    (not both).  Trades are counted and compared in storage without loading
+    them.  See dhmongo.review_duplicate_keys for how the storage layer
+    performs the check.
+
+    Does not modify any data.
+
+    Returns:
+        dict with keys:
+
+        - ``status``: "OK" or "ERRORS"
+        - ``total_trades``: number of Trades checked
+        - ``unique_trades``: number of distinct (ts_id, open_dt) pairs
+        - ``duplicate_trades``: number of extra Trades beyond the first
+          for each repeated pair
+        - ``duplicates``: list of (ts_id, open_dt) tuples, one for each
+          extra Trade
+    """
+    func = "check_integrity_duplicate_trades"
+    if bt_id is not None and ts_id is not None:
+        log.critical(f"{func}: supports bt_id or ts_id, not both. "
+                     f"ts_id={ts_id} bt_id={bt_id}")
+        raise ValueError("Integrity check supports bt_id or ts_id, not "
+                         f"both!  We got ts_id={ts_id} bt_id={bt_id}")
+    log.info(f"{func}: checking {collection} bt_id={bt_id} ts_id={ts_id}")
+    time_duplicate_check = time.perf_counter()
+    query = None
+    if bt_id is not None:
+        query = {"bt_id": bt_id}
+    elif ts_id is not None:
+        query = {"ts_id": ts_id}
+    review = dhm.review_duplicate_keys(
+        collection, ["ts_id", "open_dt"], query=query,
+    )
+    duplicates = []
+    for repeated in review["duplicate_keys"]:
+        duplicates.extend(
+            [tuple(repeated["values"])] * (repeated["count"] - 1)
+        )
+    for duplicate in duplicates:
+        log.warning(f"Duplicate Trades found in storage: {duplicate}")
+
+    log.info(
+        f"{func}: {collection} elapsed "
+        f"{time.perf_counter() - time_duplicate_check:.6f}s"
+    )
+    return {
+        "status": "ERRORS" if duplicates else "OK",
+        "total_trades": review["total_docs"],
+        "unique_trades": review["unique_keys"],
+        "duplicate_trades": len(duplicates),
+        "duplicates": duplicates,
+    }
+
+
 def check_integrity_orphaned_images(reference_map: dict):
     """Find stored images not referenced by any parent document.
 
@@ -1700,13 +1762,10 @@ def review_trades(symbol: str = "ES",
         else:
             raise ValueError("Integrity check supports bt_id or ts_id, not "
                              f"both!  We got ts_id={ts_id} bt_id={bt_id}")
-        duplicates = []
         multidays = []
         unclosed_trades = []
         orphaned_test_objects = []
         autoclosed_issues = {}
-        total_trades = 0
-        unique_trades = 0
 
         def contains_test_marker(value):
             """Check for substrings only used in unit test objects."""
@@ -1783,25 +1842,15 @@ def review_trades(symbol: str = "ES",
         pbar = start_progbar(show_progress, bar_total,
                              "Trades checked")
 
-        # Loop through Trades for orphan, duplicate, multiday, and
-        # autoclosed-event integrity checks
-        unique = set()
+        # Loop through Trades for orphan, multiday, and autoclosed-event
+        # integrity checks
         for i, t in enumerate(all_trades):
             update_progbar(pbar, i, bar_total)
-            total_trades += 1
             append_orphaned(object_type="trade",
                             name=t.name,
                             this_ts_id=t.ts_id,
                             this_bt_id=t.bt_id,
                             ignore=orphan_ok)
-
-            this = (t.ts_id, t.open_dt)
-            if this in unique:
-                duplicates.append(this)
-                log.warning(f"Duplicate Trades found in storage: {this}")
-            else:
-                unique.add(this)
-                unique_trades += 1
 
             # Determine if this ts_id allows multiday trades
             check_multi = True
@@ -1855,9 +1904,6 @@ def review_trades(symbol: str = "ES",
         # Output findings
         status = "OK"
         issues = []
-        if len(duplicates) > 0:
-            status = "ERRORS"
-            issues.append(f"{len(duplicates)} duplicate trades found")
         if len(multidays) > 0:
             status = "ERRORS"
             issues.append(f"{len(multidays)} invalid multiday trades found")
@@ -1882,9 +1928,6 @@ def review_trades(symbol: str = "ES",
             issues = None
         integrity = {"status": status,
                      "issues": issues,
-                     "total_trades": total_trades,
-                     "unique_trades": unique_trades,
-                     "duplicate_trades": len(duplicates),
                      "invalid_multiday_trades": len(multidays),
                      "unclosed_trade_errors": len(unclosed_trades),
                      "orphaned_test_objects_errors": len(
@@ -1895,7 +1938,6 @@ def review_trades(symbol: str = "ES",
                      else 0
                      }
         if list_issues:
-            integrity["duplicates"] = duplicates
             integrity["multidays"] = multidays
             integrity["unclosed_trades"] = unclosed_trades
             integrity["orphaned_test_objects"] = orphaned_test_objects
@@ -1912,7 +1954,6 @@ def review_trades(symbol: str = "ES",
         blob = deepcopy(result)
         # Add issue details for disk output if not already included
         if not list_issues:
-            blob["integrity"]["duplicates"] = duplicates
             blob["integrity"]["multidays"] = multidays
             blob["integrity"]["unclosed_trades"] = unclosed_trades
             blob["integrity"]["orphaned_test_objects"] = (

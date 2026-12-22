@@ -401,19 +401,72 @@ def estimate_record_count(collection: str, query: dict = None) -> int:
     return db[collection].count_documents(query)
 
 
-def _has_full_unique_index(collection: str, field: str) -> bool:
-    """Return True when a non-partial unique index covers only this field.
+def _has_full_unique_index(collection: str, fields: list) -> bool:
+    """Return True when a full unique index covers exactly these fields.
 
-    MongoDB rejects duplicate values for such an index, so no duplicate
-    scan is needed for the field.
+    A full index is unique, not partial and not sparse.  MongoDB rejects
+    duplicate values (or value combinations, for several fields) for such
+    an index, so no duplicate scan is needed for them.
     """
+    wanted = set(fields)
     for index in db[collection].index_information().values():
+        index_fields = [name for name, _ in index["key"]]
         if (
-                index["key"] in ([(field, 1)], [(field, -1)])
+                len(index_fields) == len(wanted)
+                and set(index_fields) == wanted
                 and index.get("unique")
+                and not index.get("sparse")
                 and "partialFilterExpression" not in index):
             return True
     return False
+
+
+def review_duplicate_keys(collection: str,
+                          fields: list,
+                          query: dict = None,
+                          ) -> dict:
+    """Return how many documents exist and which field combinations repeat.
+
+    A key is the combination of values in fields (null when absent).  A
+    combination covered by a full unique index cannot repeat, so the
+    duplicate scan is skipped; otherwise the keys are grouped server-side.
+    query optionally restricts the documents checked.
+
+    Returns a dict with total_docs, unique_keys and duplicate_keys, a list
+    of {"values": [...], "count": int} for each repeated key, with values
+    in the order of fields.
+    """
+    if _has_full_unique_index(collection, fields):
+        total_docs = estimate_record_count(collection, query)
+        return {"total_docs": total_docs,
+                "unique_keys": total_docs,
+                "duplicate_keys": [],
+                }
+    pipeline = [] if query is None else [{"$match": query}]
+    pipeline += [
+        {"$group": {
+            "_id": {f"f{i}": f"${field}" for i, field in enumerate(fields)},
+            "count": {"$sum": 1},
+        }},
+        {"$facet": {
+            "duplicates": [{"$match": {"count": {"$gt": 1}}}],
+            "totals": [{"$group": {"_id": None,
+                                   "keys": {"$sum": 1},
+                                   "docs": {"$sum": "$count"}}}],
+        }},
+    ]
+    facet = next(db[collection].aggregate(pipeline, allowDiskUse=True))
+    totals = facet["totals"][0] if facet["totals"] else {"keys": 0,
+                                                         "docs": 0}
+    return {
+        "total_docs": totals["docs"],
+        "unique_keys": totals["keys"],
+        "duplicate_keys": [
+            {"values": [doc["_id"][f"f{i}"] for i in range(len(fields))],
+             "count": doc["count"]}
+            for doc in facet["duplicates"]
+        ],
+    }
 
 
 def review_unique_field(collection: str,
@@ -452,7 +505,7 @@ def review_unique_field(collection: str,
 
     duplicate_count = 0
     duplicate_samples = []
-    if not _has_full_unique_index(collection, field):
+    if not _has_full_unique_index(collection, [field]):
         pipeline = [] if query is None else [{"$match": query}]
         pipeline += [
             {"$match": {field: {

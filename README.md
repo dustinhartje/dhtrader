@@ -173,6 +173,11 @@ entries.
 `dhstore.py` exposes integrity check functions used to audit stored data
 quality:
 
+- **`check_integrity_duplicate_trades(collection, bt_id, ts_id)`** — checks that
+  no two stored Trades share the same `ts_id` and `open_dt`, optionally for one
+  `bt_id` or `ts_id`. Counts and compares in storage without loading Trades.
+  Returns a dict with `status`, `total_trades`, `unique_trades`,
+  `duplicate_trades`, and `duplicates`.
 - **`check_integrity_no_nameless_objects()`** — finds documents without a valid
   `name` field across all managed collections.
 - **`check_integrity_unique_fields(collection, fields, query)`** — checks that
