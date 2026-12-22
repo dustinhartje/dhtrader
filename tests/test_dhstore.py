@@ -94,15 +94,11 @@ def test_check_integrity_future_datetimes_rechecks_fetched_timestamps(
             write_document()
         return samples
 
-    def read_documents(query, collection):
+    def read_documents(collection, thresholds):
         if advance_during == "query":
             write_document()
         cutoff = timestamp(scan_start)
-        expected_query = (
-            {"$and": [{field: {"$ne": None}}, {field: {"$gt": cutoff}}]}
-            if timestamp_kind == "datetime" else {field: {"$gt": cutoff}}
-        )
-        assert query == expected_query
+        assert thresholds == {field: cutoff}
         return [
             document.copy() for document in documents
             if document[field] > cutoff
@@ -115,7 +111,7 @@ def test_check_integrity_future_datetimes_rechecks_fetched_timestamps(
         _dhs, "list_mongo_collections", Mock(return_value=[collection]),
     )
     monkeypatch.setattr(_dhm, "get_all_records_by_collection", sample)
-    monkeypatch.setattr(_dhm, "run_query", query)
+    monkeypatch.setattr(_dhm, "find_documents_above_values", query)
 
     result = _dhs.check_integrity_future_datetimes()
 

@@ -512,6 +512,26 @@ def find_documents_by_field_regex(collection: str,
     return list(c.find({field: {"$in": matching_values}}, projection))
 
 
+def find_documents_above_values(collection: str,
+                                thresholds: dict,
+                                ) -> list:
+    """Return documents where any field is greater than its threshold.
+
+    thresholds maps each field name to the value it must exceed.  All
+    fields are checked in a single pass over the collection.  Only _id,
+    name and the thresholded fields are returned.  Values of a different
+    type than the threshold never match.
+    """
+    if not thresholds:
+        return []
+    query = {"$or": [
+        {field: {"$gt": value}} for field, value in thresholds.items()
+    ]}
+    projection = {"name": 1}
+    projection.update({field: 1 for field in thresholds})
+    return list(db[collection].find(query, projection))
+
+
 def count_records_by_field(collection: str,
                            field: str,
                            ):

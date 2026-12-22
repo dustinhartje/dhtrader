@@ -1115,9 +1115,10 @@ def check_integrity_future_datetimes():
 
     Dynamically samples each collection to detect fields containing
     datetime strings (formatted like dt_as_str()) and integer epoch
-    seconds. Each query's results are checked against the scan-start time
-    to capture potential violations, which are then rechecked against the
-    post-query completion time so writes during the test are not reported.
+    seconds. Each collection is queried once for documents with any of
+    those fields after the scan-start time to capture potential
+    violations, which are then rechecked against the post-query
+    completion time so writes during the test are not reported.
 
     Returns:
         dict: Results with keys status, total_issues,
@@ -1137,14 +1138,20 @@ def check_integrity_future_datetimes():
         detected_fields_by_collection[coll] = detected
         found = []
 
+        thresholds = {
+            field: now_epoch for field in detected["epoch_int_fields"]
+        }
+        thresholds.update({
+            field: now_str for field in detected["dt_string_fields"]
+        })
+        docs = dhm.find_documents_above_values(
+            collection=coll, thresholds=thresholds,
+        )
+        # Recheck violations against post-query completion time to filter
+        # out any documents that were written while the test is running.
+        checked_epoch = dt_to_epoch(dt.now())
+        checked_dt = dt.now()
         for epoch_field in detected["epoch_int_fields"]:
-            docs = dhm.run_query(
-                {epoch_field: {"$gt": now_epoch}},
-                collection=coll,
-            )
-            # Recheck violations against post-query completion time to filter
-            # out any documents that were written while the test is running.
-            checked_epoch = dt_to_epoch(dt.now())
             for doc in docs:
                 value = doc.get(epoch_field)
                 if not _is_epoch_int(value) or value <= checked_epoch:
@@ -1156,17 +1163,7 @@ def check_integrity_future_datetimes():
                     "name": doc.get("name"),
                     "_id": str(doc.get("_id")),
                 })
-
         for field in detected["dt_string_fields"]:
-            docs = dhm.run_query(
-                {"$and": [
-                    {field: {"$ne": None}},
-                    {field: {"$gt": now_str}},
-                ]},
-                collection=coll,
-            )
-            # Use query completion, not the potentially stale scan cutoff.
-            checked_dt = dt.now()
             for doc in docs:
                 value = doc.get(field)
                 if (
