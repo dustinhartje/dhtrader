@@ -1321,15 +1321,20 @@ def check_integrity_unique_fields(
         ):
     """Check that specified fields have non-empty, unique values.
 
-    Fetches documents from collection (optionally filtered by query)
-    and checks each named field for missing values and duplicates.
+    Checks each named field in collection (optionally filtered by query)
+    for missing values and duplicates without loading documents in bulk.
+    A value is missing when it is null, absent, or a string of only ASCII
+    whitespace.  Duplicates are counted per repeated value, not per extra
+    document.  See dhmongo.review_unique_field for how the storage layer
+    performs the checks.
 
     Does not modify any data.
 
     Args:
         collection: Collection name to query.
         fields: List of field name strings to check for uniqueness.
-        query: Optional MongoDB query dict to filter documents.
+        query: Optional query dict to filter documents, in the storage
+            platform's query language.
             Defaults to None (all documents).
 
     Returns:
@@ -1344,56 +1349,26 @@ def check_integrity_unique_fields(
           - ``duplicate_count``: int
           - ``duplicate_samples``: list of {"value": ..., "count": int}
     """
-    if query is None:
-        all_docs = dhm.get_all_records_by_collection(
-            collection=collection,
-        )
-    else:
-        all_docs = dhm.run_query(query, collection=collection)
-
-    total_docs = len(all_docs)
+    func = "check_integrity_unique_fields"
+    log.info(f"{func}: checking {fields} in {collection}")
+    time_unique_check = time.perf_counter()
+    total_docs = dhm.estimate_record_count(collection, query)
     field_results = {}
     any_errors = False
 
     for field in fields:
-        missing = []
-        field_counts = Counter()
-
-        for doc in all_docs:
-            val = doc.get(field)
-            if val is None or (
-                isinstance(val, str) and not val.strip()
-            ):
-                missing.append({
-                    "_id": str(doc.get("_id")),
-                    field: val,
-                })
-            else:
-                field_counts[val] += 1
-
-        duplicates = {
-            val: count
-            for val, count in field_counts.items()
-            if count > 1
-        }
-
-        if missing or duplicates:
+        field_results[field] = dhm.review_unique_field(
+            collection, field, query=query, sample_limit=10,
+        )
+        if (
+                field_results[field]["missing_count"]
+                or field_results[field]["duplicate_count"]):
             any_errors = True
 
-        field_results[field] = {
-            "missing_count": len(missing),
-            "missing_samples": missing[:10],
-            "duplicate_count": len(duplicates),
-            "duplicate_samples": [
-                {"value": val, "count": count}
-                for val, count in sorted(
-                    duplicates.items(),
-                    key=lambda x: x[1],
-                    reverse=True,
-                )[:10]
-            ],
-        }
-
+    log.info(
+        f"{func}: {collection} elapsed "
+        f"{time.perf_counter() - time_unique_check:.6f}s"
+    )
     return {
         "status": "ERRORS" if any_errors else "OK",
         "total_docs": total_docs,

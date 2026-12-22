@@ -388,6 +388,102 @@ def count_records(collection: str,
     return c.count_documents(query)
 
 
+def estimate_record_count(collection: str, query: dict = None) -> int:
+    """Return the document count for collection, estimated when unfiltered.
+
+    Without a query the count comes from collection metadata instead of a
+    scan, which is fast on very large collections.  With a query it is an
+    exact count of matching documents.
+    """
+    if query is None:
+        return db[collection].estimated_document_count()
+    return db[collection].count_documents(query)
+
+
+def _has_full_unique_index(collection: str, field: str) -> bool:
+    """Return True when a non-partial unique index covers only this field.
+
+    MongoDB rejects duplicate values for such an index, so no duplicate
+    scan is needed for the field.
+    """
+    for index in db[collection].index_information().values():
+        if (
+                index["key"] in ([(field, 1)], [(field, -1)])
+                and index.get("unique")
+                and "partialFilterExpression" not in index):
+            return True
+    return False
+
+
+def review_unique_field(collection: str,
+                        field: str,
+                        query: dict = None,
+                        sample_limit: int = 10,
+                        ) -> dict:
+    """Return missing value and duplicate findings for one field.
+
+    Runs server-side so documents are never loaded in bulk.  A value is
+    missing when it is null, absent, or a string of only ASCII whitespace.
+    Duplicates are counted per repeated value, not per extra document.  A
+    field covered by a full unique index cannot hold duplicates, so the
+    duplicate scan is skipped for it; otherwise the values are grouped
+    server-side.  query optionally restricts the documents checked.
+
+    Returns a dict with missing_count, missing_samples (up to
+    sample_limit {"_id": str, field: value} dicts), duplicate_count and
+    duplicate_samples (up to sample_limit {"value", "count"} dicts, most
+    frequent first).
+    """
+    c = db[collection]
+    # The string range bounds the index scan to values that can only start
+    # with ASCII whitespace; the regex then confirms all of them.
+    missing_query = {"$or": [
+        {field: None},
+        {field: {"$gte": "", "$lt": "!", "$regex": r"^\s*$"}},
+    ]}
+    if query is not None:
+        missing_query = {"$and": [query, missing_query]}
+    missing_count = c.count_documents(missing_query)
+    missing_samples = [
+        {"_id": str(doc["_id"]), field: doc.get(field)}
+        for doc in c.find(missing_query, {field: 1}).limit(sample_limit)
+    ]
+
+    duplicate_count = 0
+    duplicate_samples = []
+    if not _has_full_unique_index(collection, field):
+        pipeline = [] if query is None else [{"$match": query}]
+        pipeline += [
+            {"$match": {field: {
+                "$ne": None,
+                "$not": {"$regex": r"^\s*$"},
+            }}},
+            {"$group": {"_id": f"${field}", "count": {"$sum": 1}}},
+            {"$match": {"count": {"$gt": 1}}},
+            {"$facet": {
+                "samples": [
+                    {"$sort": {"count": -1}},
+                    {"$limit": sample_limit},
+                ],
+                "total": [{"$count": "duplicates"}],
+            }},
+        ]
+        facet = next(c.aggregate(pipeline, allowDiskUse=True))
+        if facet["total"]:
+            duplicate_count = facet["total"][0]["duplicates"]
+        duplicate_samples = [
+            {"value": doc["_id"], "count": doc["count"]}
+            for doc in facet["samples"]
+        ]
+
+    return {
+        "missing_count": missing_count,
+        "missing_samples": missing_samples,
+        "duplicate_count": duplicate_count,
+        "duplicate_samples": duplicate_samples,
+    }
+
+
 def count_records_by_field(collection: str,
                            field: str,
                            ):
