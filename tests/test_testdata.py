@@ -19,8 +19,11 @@ SET1_DIR = TESTDATA_DIR / "set1"
 # Fields regenerated whenever the source objects are recreated in storage
 REGENERATED_TRADE_FIELDS = frozenset({"uniq_id", "trade_id", "trade_id_short",
                                       "created_dt", "created_epoch"})
-# requested_end_dt moves with every catch-up run of the stored backtests
-REGENERATED_BACKTEST_FIELDS = frozenset({"_id", "requested_end_dt"})
+# requested_end_dt moves with every catch-up run of the stored backtests, and
+# prefer_stored is a behavior flag whose stored value depends on whether the
+# backtest was created fresh (True) or loaded from storage (False)
+REGENERATED_BACKTEST_FIELDS = frozenset({"_id", "requested_end_dt",
+                                         "prefer_stored"})
 # Fields that Rebuilder maps from a stored Backtest into a base Backtest
 REBUILT_BACKTEST_FIELDS = ("start_dt", "end_dt", "timeframe",
                            "trading_hours", "symbol", "name", "parameters",
