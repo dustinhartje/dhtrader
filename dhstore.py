@@ -1208,10 +1208,11 @@ def check_integrity_no_test_orphans():
     """
     issues_by_collection = {}
     total_issues = 0
-    query = {"name": {"$regex": "TEST|DELETEME"}}
 
     for coll in list_mongo_collections():
-        docs = dhm.run_query(query, collection=coll)
+        docs = dhm.find_documents_by_field_regex(
+            collection=coll, field="name", regex="TEST|DELETEME",
+        )
         if docs:
             found = [
                 {

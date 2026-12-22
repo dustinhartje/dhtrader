@@ -13,10 +13,11 @@ REF: https://github.com/mongodb-university/atlas_starter_python/blob
 """
 
 import os
+import re
 import sys
 import pymongo
 from pymongo import ReplaceOne
-from pymongo.errors import BulkWriteError, PyMongoError
+from pymongo.errors import BulkWriteError, OperationFailure, PyMongoError
 import logging
 from time import perf_counter
 from dotenv import load_dotenv, find_dotenv
@@ -482,6 +483,33 @@ def review_unique_field(collection: str,
         "duplicate_count": duplicate_count,
         "duplicate_samples": duplicate_samples,
     }
+
+
+def find_documents_by_field_regex(collection: str,
+                                  field: str,
+                                  regex: str,
+                                  ) -> list:
+    """Return documents (_id and field only) whose field matches regex.
+
+    Matches are found from the distinct values of field, which an index
+    on the field answers without scanning documents.  Only the matching
+    documents are then fetched.  If the distinct values are too many to
+    return in one reply, the regex is applied by the database instead.
+    Non-string values never match.
+    """
+    c = db[collection]
+    projection = {field: 1}
+    try:
+        pattern = re.compile(regex)
+        matching_values = [
+            value for value in c.distinct(field)
+            if isinstance(value, str) and pattern.search(value)
+        ]
+    except OperationFailure:
+        return list(c.find({field: {"$regex": regex}}, projection))
+    if not matching_values:
+        return []
+    return list(c.find({field: {"$in": matching_values}}, projection))
 
 
 def count_records_by_field(collection: str,
