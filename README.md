@@ -181,6 +181,15 @@ quality:
   once. Returns a dict with `status`, `autoclosed_integrity_issues`,
   `total_autoclosed_bad_trades`, and `autoclosed_issues` (`close_dt` to Trade
   count).
+- **`check_integrity_candles(timeframe, symbol, start_dt, end_dt,
+  show_progress, return_detail)`** — compares the stored candle datetimes
+  with the datetimes expected from market hours and closure Events, and the
+  minutes, hours and times seen in each market era with those expected.
+  Returns a dict with `status`, `err_msg`, and `gap_analysis` (counts and
+  ranges of missing and unexpected candles); `return_detail=True` adds the
+  per-era `summary_data` and the missing candles by date and hour. Raises if
+  stored or expected datetimes contain duplicates. `review_candles` only
+  provides the storage overview.
 - **`check_integrity_duplicate_trades(collection, bt_id, ts_id)`** — checks that
   no two stored Trades share the same `ts_id` and `open_dt`, optionally for one
   `bt_id` or `ts_id`. Counts and compares in storage without loading Trades.

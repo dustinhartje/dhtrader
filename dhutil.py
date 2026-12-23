@@ -11,7 +11,8 @@ import sys
 from tabulate import tabulate
 from .dhtypes import Candle
 from .dhstore import (
-    get_symbol_by_ticker, get_candles, review_candles, store_candle)
+    check_integrity_candles, get_symbol_by_ticker, get_candles,
+    review_candles, store_candle)
 from .dhcommon import (
     dt_as_dt, dt_as_str, dt_to_epoch, timeframe_delta, DEFAULT_OBJ_NAME)
 
@@ -109,13 +110,12 @@ def remediate_candle_gaps(timeframe: str = "1m",
     print(f"Prompting before fixing unclear candles: {prompt}")
     print(f"Dry Run Mode (only simulate changes): {dry_run}")
     print("Reviewing candles with integrity checks to identify issues...")
-    review = review_candles(timeframe='1m',
-                            symbol=symbol,
-                            check_integrity=True,
-                            return_detail=True,
-                            start_dt=start_dt,
-                            end_dt=end_dt,
-                            )
+    review = check_integrity_candles(timeframe='1m',
+                                     symbol=symbol,
+                                     return_detail=True,
+                                     start_dt=start_dt,
+                                     end_dt=end_dt,
+                                     )
     print("Review complete, beginning remediation operations")
     missing_candles = review["missing_candles_by_date"]
     count_date = review["missing_count_by_date"]
@@ -444,11 +444,11 @@ def compare_candles_vs_csv(filepath,
     provider equivalents to sanity check the calculation process.
 
     There is substantial overlap in the integrity checks performed by this
-    function with dhstore.review_candles(check_integrity=True) validations.
+    function with dhstore.check_integrity_candles() validations.
     Both are worth running as this function can only cover timeframes for which
-    we have source CSVs available, while review_candles covers all timeframes
-    from a slightly different perspective.  They are complimentary despite
-    some redundancy.
+    we have source CSVs available, while check_integrity_candles covers all
+    timeframes from a slightly different perspective.  They are complimentary
+    despite some redundancy.
     """
     if expect_missing_from_storage is None:
         expect_missing_from_storage = []
@@ -456,8 +456,6 @@ def compare_candles_vs_csv(filepath,
     if start_dt is None or end_dt is None:
         review = review_candles(timeframe=timeframe,
                                 symbol=symbol,
-                                check_integrity=False,
-                                return_detail=False,
                                 )
         if review is None:
             print(f"No {timeframe} candles found in storage, skipping...")

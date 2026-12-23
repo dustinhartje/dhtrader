@@ -3245,22 +3245,12 @@ def get_lean_candles(start_epoch: int,
 
 def review_candles(timeframe: str,
                    symbol="ES",
-                   check_integrity: bool = False,
-                   show_progress: bool = False,
-                   return_detail: bool = False,
-                   start_dt=None,
-                   end_dt=None,
                    ):
     """Provide aggregate summary data about candles in central storage.
 
-    Options to further check completeness/integrity of candle data and
-    provide remediation.
-
-    There is substantial overlap in the integrity checks performed by this
-    function with dhutil.compare_candles_vs_csv() validations.  Both are worth
-    running as this reviews from a different perspective and covers higher
-    timeframes for which we may not have CSVs available to validate against.
-    They are complementary despite some redundancy.
+    Returns a dict with ``overview`` (earliest_dt, latest_dt, timeframe and
+    count of the stored candles), or None when no candles are stored for the
+    timeframe.  Completeness and gap checks are in check_integrity_candles.
     """
     if isinstance(symbol, str):
         symbol = get_symbol_by_ticker(ticker=symbol)
@@ -3274,6 +3264,62 @@ def review_candles(timeframe: str,
     if overview is None:
         log_say(f"No candles found for the specified timeframe {timeframe}")
         return None
+    log_say("Returning summary review")
+
+    return {"overview": overview}
+
+
+def check_integrity_candles(timeframe: str,
+                            symbol="ES",
+                            start_dt=None,
+                            end_dt=None,
+                            show_progress: bool = False,
+                            return_detail: bool = False,
+                            ):
+    """Check stored candles for gaps, unexpected candles and era anomalies.
+
+    Compares the stored candle datetimes between the earliest and latest
+    stored candle (optionally narrowed by start_dt/end_dt) with the datetimes
+    expected from market hours and closure events.  Also compares the
+    minutes, hours and times seen in each market era with those expected.
+
+    There is substantial overlap in the integrity checks performed by this
+    function with dhutil.compare_candles_vs_csv() validations.  Both are worth
+    running as this reviews from a different perspective and covers higher
+    timeframes for which we may not have CSVs available to validate against.
+    They are complementary despite some redundancy.
+
+    Does not modify any data.
+
+    Returns:
+        dict with keys:
+
+        - ``status``: "OK" or "ERRORS"
+        - ``err_msg``: text describing every issue found, empty when OK
+        - ``gap_analysis``: dict with the counts and ranges of missing and
+          unexpected candles (None when no candles are stored)
+
+        With return_detail=True it also holds ``summary_data`` (the per-era
+        summaries) and the missing candles by date and by hour, with their
+        counts.  Without it the lists of individual missing and unexpected
+        candle datetimes are left out of ``gap_analysis``.
+    """
+    func = "check_integrity_candles"
+    if isinstance(symbol, str):
+        symbol = get_symbol_by_ticker(ticker=symbol)
+    log_sym = symbol.ticker
+    log.info(f"{func}: checking {log_sym} {timeframe} start_dt={start_dt} "
+             f"end_dt={end_dt}")
+    time_candle_check = time.perf_counter()
+    overview = dhm.review_candles(timeframe=timeframe,
+                                  symbol=symbol.ticker,
+                                  )
+    if overview is None:
+        log.error(f"{func}: no candles found for {log_sym} {timeframe}")
+        return {"status": "ERRORS",
+                "err_msg": f"No candles found for {log_sym} {timeframe}",
+                "gap_analysis": None,
+                }
     if start_dt is not None:
         # Use passed start_dt only if it's newer than earliest in storage
         start_epoch = max(dt_to_epoch(start_dt),
@@ -3286,262 +3332,251 @@ def review_candles(timeframe: str,
                         dt_to_epoch(overview["latest_dt"]))
     else:
         end_epoch = dt_to_epoch(overview["latest_dt"])
-    if check_integrity:
-        log_say("Starting integrity checks and gap analysis because "
-                "check_integrity=True")
-        log_say("Retrieving candles from storage for "
-                f"{log_sym} {timeframe} between "
-                f"{dt_as_str(dt_from_epoch(start_epoch))} and "
-                f"{dt_as_str(dt_from_epoch(end_epoch))}")
-        candles = get_candles(timeframe=timeframe,
-                              symbol=symbol.ticker,
-                              start_epoch=start_epoch,
-                              end_epoch=end_epoch,
-                              )
+    log_say("Starting integrity checks and gap analysis")
+    log_say("Retrieving candles from storage for "
+            f"{log_sym} {timeframe} between "
+            f"{dt_as_str(dt_from_epoch(start_epoch))} and "
+            f"{dt_as_str(dt_from_epoch(end_epoch))}")
+    candles = get_candles(timeframe=timeframe,
+                          symbol=symbol.ticker,
+                          start_epoch=start_epoch,
+                          end_epoch=end_epoch,
+                          )
 
-        # Build expected candle datetimes first so summarize_candles can
-        # derive expected minutes/hours/times dynamically (era-aware)
-        dt_stored = []
-        for c in candles:
-            dt_stored.append(dt_as_str(c.c_datetime))
-        start_dt = dt_from_epoch(start_epoch)
-        end_dt = dt_from_epoch(end_epoch)
-        log_say(f"Fetching all events from storage for {symbol.ticker} in the "
-                "target datetime range")
-        all_events = get_events(start_epoch=start_epoch,
-                                end_epoch=end_epoch,
-                                symbol=symbol,
-                                )
-        log_say("Calculating expected candle datetimes for "
-                f"{symbol.ticker} {timeframe} between "
-                f"{dt_as_str(start_dt)} and {dt_as_str(end_dt)}")
-        dt_expected = expected_candle_datetimes(start_dt=start_dt,
-                                                end_dt=end_dt,
-                                                symbol=symbol,
-                                                timeframe=timeframe,
-                                                events=all_events,
-                                                show_progress=show_progress,
-                                                )
+    # Build expected candle datetimes first so summarize_candles can
+    # derive expected minutes/hours/times dynamically (era-aware)
+    dt_stored = []
+    for c in candles:
+        dt_stored.append(dt_as_str(c.c_datetime))
+    start_dt = dt_from_epoch(start_epoch)
+    end_dt = dt_from_epoch(end_epoch)
+    log_say(f"Fetching all events from storage for {symbol.ticker} in the "
+            "target datetime range")
+    all_events = get_events(start_epoch=start_epoch,
+                            end_epoch=end_epoch,
+                            symbol=symbol,
+                            )
+    log_say("Calculating expected candle datetimes for "
+            f"{symbol.ticker} {timeframe} between "
+            f"{dt_as_str(start_dt)} and {dt_as_str(end_dt)}")
+    dt_expected = expected_candle_datetimes(start_dt=start_dt,
+                                            end_dt=end_dt,
+                                            symbol=symbol,
+                                            timeframe=timeframe,
+                                            events=all_events,
+                                            show_progress=show_progress,
+                                            )
 
-        # Perform a per-era summary check on times vs expected
-        log_say("Summarizing retrieved candles per market era")
-        era_summaries = []
-        status = "OK"
-        err_msg = ""
+    # Perform a per-era summary check on times vs expected
+    log_say("Summarizing retrieved candles per market era")
+    era_summaries = []
+    status = "OK"
+    err_msg = ""
 
-        stored_start_date = start_dt.date()
-        stored_end_date = end_dt.date()
-        for i, era in enumerate(MARKET_ERAS):
-            era_start = era["start_date"]
-            if i + 1 < len(MARKET_ERAS):
-                era_end = (MARKET_ERAS[i + 1]["start_date"]
-                           - timedelta(days=1))
-            else:
-                era_end = stored_end_date
-            slice_start = max(era_start, stored_start_date)
-            slice_end = min(era_end, stored_end_date)
-            if slice_start > slice_end:
-                continue
-            # Filter candles and expected datetimes to the current era
-            era_candles = [
-                c for c in candles
-                if (slice_start
-                    <= dt_as_dt(c.c_datetime).date()
-                    <= slice_end)
-            ]
-            if not era_candles:
-                continue
-            era_expected_dts = [
-                d for d in dt_expected
-                if (slice_start
-                    <= dt_as_dt(d).date()
-                    <= slice_end)
-            ]
-            # Summarize the era's candles to get counts and lists
-            era_breakdown = summarize_candles(
-                timeframe=timeframe,
-                symbol=symbol,
-                candles=era_candles,
-                expected_dts=era_expected_dts,
-            )
-            era_name = era["name"]
-            era_sd = era_breakdown["summary_data"]
-            era_se = era_breakdown["summary_expected"]
-            era_errors = []
-            if era_se is not None:
-                # Compare stored vs expected for each key in summary_data
-                for k, v in era_se.items():
-                    if era_sd[k] != v:
-                        stored_vals = era_sd[k]
-                        expected_vals = v
-                        # For list-type fields, compute set diffs and show
-                        # both missing from STORED and unexpected in STORED
-                        if (
-                            isinstance(stored_vals, list)
-                            and isinstance(expected_vals, list)
-                        ):
-                            missing_from_stored = sorted(
-                                set(expected_vals) - set(stored_vals)
-                            )
-                            unexpected_in_stored = sorted(
-                                set(stored_vals) - set(expected_vals)
-                            )
-                            era_errors.append(
-                                f"{k}: missing from STORED="
-                                f"{len(missing_from_stored)} "
-                                f"{missing_from_stored}; "
-                                f"unexpected in STORED="
-                                f"{len(unexpected_in_stored)} "
-                                f"{unexpected_in_stored}"
-                            )
-                        else:
-                            # For non-list fields, show stored vs expected
-                            era_errors.append(
-                                f"{k}: STORED={stored_vals} "
-                                f"EXPECTED={expected_vals}"
-                            )
-            else:
-                # No expected data defined for this timeframe
-                era_errors.append(
-                    "Expected data not defined for "
-                    f"timeframe: {timeframe}"
+    stored_start_date = start_dt.date()
+    stored_end_date = end_dt.date()
+    for i, era in enumerate(MARKET_ERAS):
+        era_start = era["start_date"]
+        if i + 1 < len(MARKET_ERAS):
+            era_end = (MARKET_ERAS[i + 1]["start_date"]
+                       - timedelta(days=1))
+        else:
+            era_end = stored_end_date
+        slice_start = max(era_start, stored_start_date)
+        slice_end = min(era_end, stored_end_date)
+        if slice_start > slice_end:
+            continue
+        # Filter candles and expected datetimes to the current era
+        era_candles = [
+            c for c in candles
+            if (slice_start
+                <= dt_as_dt(c.c_datetime).date()
+                <= slice_end)
+        ]
+        if not era_candles:
+            continue
+        era_expected_dts = [
+            d for d in dt_expected
+            if (slice_start
+                <= dt_as_dt(d).date()
+                <= slice_end)
+        ]
+        # Summarize the era's candles to get counts and lists
+        era_breakdown = summarize_candles(
+            timeframe=timeframe,
+            symbol=symbol,
+            candles=era_candles,
+            expected_dts=era_expected_dts,
+        )
+        era_name = era["name"]
+        era_sd = era_breakdown["summary_data"]
+        era_se = era_breakdown["summary_expected"]
+        era_errors = []
+        if era_se is not None:
+            # Compare stored vs expected for each key in summary_data
+            for k, v in era_se.items():
+                if era_sd[k] != v:
+                    stored_vals = era_sd[k]
+                    expected_vals = v
+                    # For list-type fields, compute set diffs and show
+                    # both missing from STORED and unexpected in STORED
+                    if (
+                        isinstance(stored_vals, list)
+                        and isinstance(expected_vals, list)
+                    ):
+                        missing_from_stored = sorted(
+                            set(expected_vals) - set(stored_vals)
+                        )
+                        unexpected_in_stored = sorted(
+                            set(stored_vals) - set(expected_vals)
+                        )
+                        era_errors.append(
+                            f"{k}: missing from STORED="
+                            f"{len(missing_from_stored)} "
+                            f"{missing_from_stored}; "
+                            f"unexpected in STORED="
+                            f"{len(unexpected_in_stored)} "
+                            f"{unexpected_in_stored}"
+                        )
+                    else:
+                        # For non-list fields, show stored vs expected
+                        era_errors.append(
+                            f"{k}: STORED={stored_vals} "
+                            f"EXPECTED={expected_vals}"
+                        )
+        else:
+            # No expected data defined for this timeframe
+            era_errors.append(
+                "Expected data not defined for "
+                f"timeframe: {timeframe}"
                 )
-            # Store era summary with summary data and any errors found
-            era_summaries.append({
-                "era_name": era_name,
-                "summary_data": era_sd,
-                "summary_expected": era_se,
-                "errors": era_errors,
-            })
-            # Accumulate errors into the overall err_msg for reporting
-            if era_errors:
-                status = "ERROR"
-                era_errs_str = " || ".join(era_errors)
-                if err_msg:
-                    err_msg += " || "
-                err_msg += f"[{era_name}] {era_errs_str}"
-        summary_data = era_summaries
-        summary_expected = None
-
-        # Perform a detailed analysis of stored vs expected timestamps
-        log_say("Performing detailed analysis of stored vs expected "
-                "candle datetimes")
-        log_say("Comparing stored vs expected candles")
-
-        # Convert expected to strings for comparison and review
-        dt_expected_str = []
-        for d in dt_expected:
-            dt_expected_str.append(dt_as_str(d))
-        # Ensure we don't have any timestamp duplications
-        set_stored = set(dt_stored)
-        set_expected = set(dt_expected_str)
-        if len(dt_stored) != len(set_stored):
-            counters = Counter(dt_stored)
-            dupes = []
-            for k, v in counters.items():
-                if v > 1:
-                    dupes.append({k: v})
-            raise Exception(f"len(dt_stored) {len(dt_stored)} != "
-                            f"len(set(stored) {len(set_stored)}.  Likely "
-                            "there are duplicates in stored candle data "
-                            "which will corrupt analysis results.  Duplicates "
-                            f"found in dt_stored:\n\n{dupes}"
-                            )
-        if len(dt_expected_str) != len(set_expected):
-            counters = Counter(dt_expected_str)
-            dupes = []
-            for k, v in counters.items():
-                if v > 1:
-                    dupes.append({k: v})
-            raise Exception(f"len(dt_expected) {len(dt_expected)} != "
-                            f"len(set(expected) {len(set_expected)}.  Likely "
-                            "there is a problem in expected candle calcs "
-                            "which will corrupt analysis results.  Duplicates "
-                            f"found in dt_expected:\n\n{dupes}"
-                            )
-
-        # Check for differences between stored and expected candle sets
-        # and parse results into a few helpful views
-        missing_from_stored = sorted(set_expected - set_stored)
-        missing_candles_count = len(missing_from_stored)
-        missing_candles_by_date = defaultdict(list)
-        for c in missing_from_stored:
-            k = c.split(' ')[0]
-            v = c.split(' ')[1]
-            missing_candles_by_date[k].append(v)
-        missing_candles_by_date = sort_dict(dict(missing_candles_by_date))
-        missing_count_by_date = {}
-        for k, v in missing_candles_by_date.items():
-            missing_count_by_date[k] = len(v)
-        missing_candles_by_hour = defaultdict(list)
-        for c in missing_from_stored:
-            k = c.split(' ')[1].split(':')[0]
-            missing_candles_by_hour[k].append(c)
-        missing_candles_by_hour = sort_dict(dict(missing_candles_by_hour))
-        missing_count_by_hour = {}
-        for k, v in missing_candles_by_hour.items():
-            missing_count_by_hour[k] = len(v)
-        unexpected_in_stored = sorted(set_stored - set_expected)
-        unexpected_candles_count = len(unexpected_in_stored)
-        # Log individual candle issues at DEBUG level
-        for c in missing_from_stored:
-            log.debug(f"{symbol} {timeframe} MISSING: {c}")
-        for c in unexpected_in_stored:
-            log.debug(f"{symbol} {timeframe} UNEXPECTED: {c}")
-        # Create human digestible ranges
-        missing_ranges = rangify_candle_times(times=missing_from_stored,
-                                              timeframe=timeframe)
-        unexpected_ranges = rangify_candle_times(times=unexpected_in_stored,
-                                                 timeframe=timeframe,
-                                                 )
-        gap_analysis = {"missing_candles_count": missing_candles_count,
-                        "unexpected_candles_count": unexpected_candles_count,
-                        "missing_candles": missing_from_stored,
-                        "unexpected_candles": unexpected_in_stored,
-                        "missing_candles_ranges": missing_ranges,
-                        "unexpected_candles_ranges": unexpected_ranges,
-                        }
-        if missing_candles_count > 0:
-            status = "ERROR"
-            if err_msg != "":
+        # Store era summary with summary data and any errors found
+        era_summaries.append({
+            "era_name": era_name,
+            "summary_data": era_sd,
+            "summary_expected": era_se,
+            "errors": era_errors,
+        })
+        # Accumulate errors into the overall err_msg for reporting
+        if era_errors:
+            status = "ERRORS"
+            era_errs_str = " || ".join(era_errors)
+            if err_msg:
                 err_msg += " || "
-            err_msg += f"{missing_candles_count} missing from STORED "
-        if unexpected_candles_count > 0:
-            status = "ERROR"
-            if err_msg != "":
-                err_msg += " || "
-            err_msg += (f"{unexpected_candles_count} unexpected candles "
-                        "in STORED")
-        integrity_data = {"status": status, "err_msg": err_msg}
-    else:
-        log_say("Skipping integrity checks and gap analysis because "
-                "check_integrity=False")
-        integrity_data = None
-        summary_data = None
-        summary_expected = None
-        gap_analysis = None
+            err_msg += f"[{era_name}] {era_errs_str}"
+    summary_data = era_summaries
 
+    # Perform a detailed analysis of stored vs expected timestamps
+    log_say("Performing detailed analysis of stored vs expected "
+            "candle datetimes")
+    log_say("Comparing stored vs expected candles")
+
+    # Convert expected to strings for comparison and review
+    dt_expected_str = []
+    for d in dt_expected:
+        dt_expected_str.append(dt_as_str(d))
+    # Ensure we don't have any timestamp duplications
+    set_stored = set(dt_stored)
+    set_expected = set(dt_expected_str)
+    if len(dt_stored) != len(set_stored):
+        counters = Counter(dt_stored)
+        dupes = []
+        for k, v in counters.items():
+            if v > 1:
+                dupes.append({k: v})
+        log.critical(f"{func}: duplicate stored candle datetimes for "
+                     f"{log_sym} {timeframe}: {dupes}")
+        raise Exception(f"len(dt_stored) {len(dt_stored)} != "
+                        f"len(set(stored) {len(set_stored)}.  Likely "
+                        "there are duplicates in stored candle data "
+                        "which will corrupt analysis results.  Duplicates "
+                        f"found in dt_stored:\n\n{dupes}"
+                        )
+    if len(dt_expected_str) != len(set_expected):
+        counters = Counter(dt_expected_str)
+        dupes = []
+        for k, v in counters.items():
+            if v > 1:
+                dupes.append({k: v})
+        log.critical(f"{func}: duplicate expected candle datetimes for "
+                     f"{log_sym} {timeframe}: {dupes}")
+        raise Exception(f"len(dt_expected) {len(dt_expected)} != "
+                        f"len(set(expected) {len(set_expected)}.  Likely "
+                        "there is a problem in expected candle calcs "
+                        "which will corrupt analysis results.  Duplicates "
+                        f"found in dt_expected:\n\n{dupes}"
+                        )
+
+    # Check for differences between stored and expected candle sets
+    # and parse results into a few helpful views
+    missing_from_stored = sorted(set_expected - set_stored)
+    missing_candles_count = len(missing_from_stored)
+    missing_candles_by_date = defaultdict(list)
+    for c in missing_from_stored:
+        k = c.split(' ')[0]
+        v = c.split(' ')[1]
+        missing_candles_by_date[k].append(v)
+    missing_candles_by_date = sort_dict(dict(missing_candles_by_date))
+    missing_count_by_date = {}
+    for k, v in missing_candles_by_date.items():
+        missing_count_by_date[k] = len(v)
+    missing_candles_by_hour = defaultdict(list)
+    for c in missing_from_stored:
+        k = c.split(' ')[1].split(':')[0]
+        missing_candles_by_hour[k].append(c)
+    missing_candles_by_hour = sort_dict(dict(missing_candles_by_hour))
+    missing_count_by_hour = {}
+    for k, v in missing_candles_by_hour.items():
+        missing_count_by_hour[k] = len(v)
+    unexpected_in_stored = sorted(set_stored - set_expected)
+    unexpected_candles_count = len(unexpected_in_stored)
+    # Log individual candle issues at DEBUG level
+    for c in missing_from_stored:
+        log.debug(f"{symbol} {timeframe} MISSING: {c}")
+    for c in unexpected_in_stored:
+        log.debug(f"{symbol} {timeframe} UNEXPECTED: {c}")
+    # Create human digestible ranges
+    missing_ranges = rangify_candle_times(times=missing_from_stored,
+                                          timeframe=timeframe)
+    unexpected_ranges = rangify_candle_times(times=unexpected_in_stored,
+                                             timeframe=timeframe,
+                                             )
+    gap_analysis = {"missing_candles_count": missing_candles_count,
+                    "unexpected_candles_count": unexpected_candles_count,
+                    "missing_candles": missing_from_stored,
+                    "unexpected_candles": unexpected_in_stored,
+                    "missing_candles_ranges": missing_ranges,
+                    "unexpected_candles_ranges": unexpected_ranges,
+                    }
+    if missing_candles_count > 0:
+        status = "ERRORS"
+        if err_msg != "":
+            err_msg += " || "
+        err_msg += f"{missing_candles_count} missing from STORED "
+    if unexpected_candles_count > 0:
+        status = "ERRORS"
+        if err_msg != "":
+            err_msg += " || "
+        err_msg += (f"{unexpected_candles_count} unexpected candles "
+                    "in STORED")
+
+    result = {"status": status,
+              "err_msg": err_msg,
+              "gap_analysis": gap_analysis,
+              }
     if return_detail:
-        log_say("Returning detailed review")
-        result = {"overview": overview,
-                  "integrity_data": integrity_data,
-                  "summary_data": summary_data,
-                  "summary_expected": summary_expected,
-                  "gap_analysis": gap_analysis,
-                  "missing_count_by_date": missing_count_by_date,
-                  "missing_count_by_hour": missing_count_by_hour,
-                  "missing_candles_by_date": missing_candles_by_date,
-                  "missing_candles_by_hour": missing_candles_by_hour,
-                  }
+        result.update({"summary_data": summary_data,
+                       "missing_count_by_date": missing_count_by_date,
+                       "missing_count_by_hour": missing_count_by_hour,
+                       "missing_candles_by_date": missing_candles_by_date,
+                       "missing_candles_by_hour": missing_candles_by_hour,
+                       })
     else:
-        log_say("Returning summary review")
-        result = {"overview": overview,
-                  "integrity_data": integrity_data,
-                  "gap_analysis": gap_analysis,
-                  }
-        if result["gap_analysis"] is not None:
-            result["gap_analysis"].pop("missing_candles")
-            result["gap_analysis"].pop("unexpected_candles")
+        # Individual datetimes can be huge; the ranges summarize them
+        gap_analysis.pop("missing_candles")
+        gap_analysis.pop("unexpected_candles")
+    log.info(f"{func}: {log_sym} {timeframe} status={status} elapsed "
+             f"{time.perf_counter() - time_candle_check:.6f}s")
 
     return result
 
