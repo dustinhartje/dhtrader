@@ -1203,6 +1203,45 @@ def summarize_candles(timeframe: str,
             }
 
 
+def summarize_candle_datetimes(datetimes: list,
+                               expected_datetimes: list = None,
+                               ):
+    """Return the era summary of candle datetimes given as standard strings.
+
+    Produces the same summary_data and summary_expected as summarize_candles
+    but reads the minute, hour and time straight from each
+    ``YYYY-MM-DD HH:MM:SS`` string rather than parsing every datetime.  Only
+    the distinct times and dates are parsed further, which keeps millions of
+    candles cheap.  Expected datetimes are optional like in summarize_candles.
+    """
+    times = {s[11:19] for s in datetimes}
+    dates = {s[:10] for s in datetimes}
+    dows = set()
+    for d in dates:
+        this_date = date.fromisoformat(d)
+        dows.add(f"{this_date.weekday()}{this_date.strftime('%A')}")
+    summary_data = {
+        "minutes": sorted({t[3:5] for t in times}),
+        "hours": sorted({t[:2] for t in times}),
+        "times": sorted(times),
+        "dates": sorted(dates),
+        "Days of Week": [d[1:] for d in sorted(dows)],
+    }
+    if expected_datetimes is None:
+        summary_expected = None
+    else:
+        exp_times = {s[11:19] for s in expected_datetimes}
+        summary_expected = {
+            "minutes": sorted({t[3:5] for t in exp_times}),
+            "hours": sorted({t[:2] for t in exp_times}),
+            "times": sorted(exp_times),
+        }
+
+    return {"summary_data": summary_data,
+            "summary_expected": summary_expected,
+            }
+
+
 CANDLE_TIMEFRAMES = ['1m', '5m', '15m', 'r1h', 'e1h', '1d', '1w']
 BEGINNING_OF_TIME = "2008-01-01 00:00:00"
 

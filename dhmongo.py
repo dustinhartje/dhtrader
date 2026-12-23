@@ -1807,6 +1807,30 @@ LEAN_CANDLE_FIELDS = ("c_datetime", "c_epoch", "c_open", "c_high", "c_low",
                       "c_close")
 
 
+def get_candle_datetimes(start_epoch: int,
+                         end_epoch: int,
+                         timeframe: str,
+                         symbol: str,
+                         ):
+    """Return the c_datetime strings of candles within the epochs, inclusive.
+
+    Only the c_datetime and c_epoch fields are read, so the query is answered
+    from the (c_datetime, c_epoch) index without loading candle documents.
+    Order is not guaranteed.  Stored c_datetime values are returned as they
+    are; store_candle() writes them in the canonical string format.
+    """
+    c = db[f"candles_{symbol}_{timeframe}"]
+    candle_filter = {
+        "$and": [
+            {"c_epoch": {"$gte": start_epoch}},
+            {"c_epoch": {"$lte": end_epoch}},
+        ]
+    }
+    cursor = c.find(candle_filter, {"c_datetime": 1, "c_epoch": 1, "_id": 0})
+
+    return [doc["c_datetime"] for doc in cursor]
+
+
 def stream_lean_candle_docs(start_epoch: int,
                             end_epoch: int,
                             timeframe: str,

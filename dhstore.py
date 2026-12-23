@@ -14,6 +14,7 @@ import json
 import re
 import time
 from collections import Counter, defaultdict, namedtuple
+from bisect import bisect_left
 from datetime import datetime as dt
 from datetime import timedelta
 import logging
@@ -25,7 +26,7 @@ from .dhtypes import (
     TradePlan, StoredImage)
 from .dhcommon import (
     dt_as_str, dt_as_dt, dt_from_epoch, dt_to_epoch, valid_timeframe,
-    summarize_candles, log_say, sort_dict,
+    summarize_candle_datetimes, log_say, sort_dict,
     rangify_candle_times, expected_candle_datetimes, new_uuid,
     ProgBar, OperationTimer,
     DEFAULT_OBJ_NAME, MARKET_ERAS)
@@ -3337,17 +3338,14 @@ def check_integrity_candles(timeframe: str,
             f"{log_sym} {timeframe} between "
             f"{dt_as_str(dt_from_epoch(start_epoch))} and "
             f"{dt_as_str(dt_from_epoch(end_epoch))}")
-    candles = get_candles(timeframe=timeframe,
-                          symbol=symbol.ticker,
-                          start_epoch=start_epoch,
-                          end_epoch=end_epoch,
-                          )
+    dt_stored = dhm.get_candle_datetimes(start_epoch=start_epoch,
+                                         end_epoch=end_epoch,
+                                         timeframe=timeframe,
+                                         symbol=symbol.ticker,
+                                         )
 
-    # Build expected candle datetimes first so summarize_candles can
+    # Build expected candle datetimes first so the era summaries can
     # derive expected minutes/hours/times dynamically (era-aware)
-    dt_stored = []
-    for c in candles:
-        dt_stored.append(dt_as_str(c.c_datetime))
     start_dt = dt_from_epoch(start_epoch)
     end_dt = dt_from_epoch(end_epoch)
     log_say(f"Fetching all events from storage for {symbol.ticker} in the "
@@ -3366,6 +3364,47 @@ def check_integrity_candles(timeframe: str,
                                             events=all_events,
                                             show_progress=show_progress,
                                             )
+
+    # Stored and expected datetimes are compared as standard strings, which
+    # sort chronologically.  Expected datetimes are whole-minute and naive so
+    # isoformat matches the standard format without a slower strftime.
+    dt_expected_str = [d.isoformat(" ") for d in dt_expected]
+    del dt_expected
+
+    # Ensure we don't have any timestamp duplications
+    set_stored = set(dt_stored)
+    set_expected = set(dt_expected_str)
+    if len(dt_stored) != len(set_stored):
+        counters = Counter(dt_stored)
+        dupes = []
+        for k, v in counters.items():
+            if v > 1:
+                dupes.append({k: v})
+        log.critical(f"{func}: duplicate stored candle datetimes for "
+                     f"{log_sym} {timeframe}: {dupes}")
+        raise Exception(f"len(dt_stored) {len(dt_stored)} != "
+                        f"len(set(stored) {len(set_stored)}.  Likely "
+                        "there are duplicates in stored candle data "
+                        "which will corrupt analysis results.  Duplicates "
+                        f"found in dt_stored:\n\n{dupes}"
+                        )
+    if len(dt_expected_str) != len(set_expected):
+        counters = Counter(dt_expected_str)
+        dupes = []
+        for k, v in counters.items():
+            if v > 1:
+                dupes.append({k: v})
+        log.critical(f"{func}: duplicate expected candle datetimes for "
+                     f"{log_sym} {timeframe}: {dupes}")
+        raise Exception(f"len(dt_expected) {len(dt_expected_str)} != "
+                        f"len(set(expected) {len(set_expected)}.  Likely "
+                        "there is a problem in expected candle calcs "
+                        "which will corrupt analysis results.  Duplicates "
+                        f"found in dt_expected:\n\n{dupes}"
+                        )
+    del dt_stored, dt_expected_str
+    sorted_stored = sorted(set_stored)
+    sorted_expected = sorted(set_expected)
 
     # Perform a per-era summary check on times vs expected
     log_say("Summarizing retrieved candles per market era")
@@ -3386,27 +3425,23 @@ def check_integrity_candles(timeframe: str,
         slice_end = min(era_end, stored_end_date)
         if slice_start > slice_end:
             continue
-        # Filter candles and expected datetimes to the current era
-        era_candles = [
-            c for c in candles
-            if (slice_start
-                <= dt_as_dt(c.c_datetime).date()
-                <= slice_end)
+        # Slice the sorted datetimes down to the current era
+        era_first = f"{slice_start} 00:00:00"
+        era_after = f"{slice_end + timedelta(days=1)} 00:00:00"
+        era_stored_dts = sorted_stored[
+            bisect_left(sorted_stored, era_first):
+            bisect_left(sorted_stored, era_after)
         ]
-        if not era_candles:
+        if not era_stored_dts:
             continue
-        era_expected_dts = [
-            d for d in dt_expected
-            if (slice_start
-                <= dt_as_dt(d).date()
-                <= slice_end)
+        era_expected_dts = sorted_expected[
+            bisect_left(sorted_expected, era_first):
+            bisect_left(sorted_expected, era_after)
         ]
         # Summarize the era's candles to get counts and lists
-        era_breakdown = summarize_candles(
-            timeframe=timeframe,
-            symbol=symbol,
-            candles=era_candles,
-            expected_dts=era_expected_dts,
+        era_breakdown = summarize_candle_datetimes(
+            datetimes=era_stored_dts,
+            expected_datetimes=era_expected_dts,
         )
         era_name = era["name"]
         era_sd = era_breakdown["summary_data"]
@@ -3470,42 +3505,6 @@ def check_integrity_candles(timeframe: str,
     log_say("Performing detailed analysis of stored vs expected "
             "candle datetimes")
     log_say("Comparing stored vs expected candles")
-
-    # Convert expected to strings for comparison and review
-    dt_expected_str = []
-    for d in dt_expected:
-        dt_expected_str.append(dt_as_str(d))
-    # Ensure we don't have any timestamp duplications
-    set_stored = set(dt_stored)
-    set_expected = set(dt_expected_str)
-    if len(dt_stored) != len(set_stored):
-        counters = Counter(dt_stored)
-        dupes = []
-        for k, v in counters.items():
-            if v > 1:
-                dupes.append({k: v})
-        log.critical(f"{func}: duplicate stored candle datetimes for "
-                     f"{log_sym} {timeframe}: {dupes}")
-        raise Exception(f"len(dt_stored) {len(dt_stored)} != "
-                        f"len(set(stored) {len(set_stored)}.  Likely "
-                        "there are duplicates in stored candle data "
-                        "which will corrupt analysis results.  Duplicates "
-                        f"found in dt_stored:\n\n{dupes}"
-                        )
-    if len(dt_expected_str) != len(set_expected):
-        counters = Counter(dt_expected_str)
-        dupes = []
-        for k, v in counters.items():
-            if v > 1:
-                dupes.append({k: v})
-        log.critical(f"{func}: duplicate expected candle datetimes for "
-                     f"{log_sym} {timeframe}: {dupes}")
-        raise Exception(f"len(dt_expected) {len(dt_expected)} != "
-                        f"len(set(expected) {len(set_expected)}.  Likely "
-                        "there is a problem in expected candle calcs "
-                        "which will corrupt analysis results.  Duplicates "
-                        f"found in dt_expected:\n\n{dupes}"
-                        )
 
     # Check for differences between stored and expected candle sets
     # and parse results into a few helpful views
