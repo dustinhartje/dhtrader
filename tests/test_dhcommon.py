@@ -3,7 +3,6 @@ import json
 import inspect
 import logging
 from pathlib import Path
-from types import SimpleNamespace
 import pytest
 import signal
 from datetime import datetime, timedelta, date
@@ -27,7 +26,6 @@ from dhtrader import (
     previous_candle_boundary,
     rangify_candle_times,
     sort_dict,
-    summarize_candles,
     Symbol,
     this_candle_start,
     timeframe_delta,
@@ -41,7 +39,6 @@ from dhtrader.dhcommon import (
     EVENT_CATEGORIES,
     storage_label_for_session_key,
     start_of_week_date,
-    summarize_candle_datetimes,
     TIMEFRAMES,
     valid_event_category,
 )
@@ -1034,34 +1031,6 @@ def test_rangify_candle_times():
         "start_dt": "2025-01-01 18:00:00",
         "end_dt": "2026-01-01 18:00:00",
     }]
-
-
-@pytest.mark.suppress_stdout
-def test_summarize_candle_datetimes_matches_summarize_candles():
-    """String-based summary equals the candle-object summary, with expected.
-
-    Covers single-digit and double-digit minutes and hours, several days of
-    the week and datetimes that are stored but not expected.
-    """
-    stored = [
-        "2024-03-04 09:30:00", "2024-03-04 09:35:00",
-        "2024-03-05 00:05:00", "2024-03-06 18:00:00",
-        "2024-03-08 17:15:00", "2024-03-10 18:05:00",
-    ]
-    expected = [
-        "2024-03-04 09:30:00", "2024-03-04 09:35:00",
-        "2024-03-06 18:00:00", "2024-03-10 18:00:00",
-    ]
-    candles = [SimpleNamespace(c_datetime=s) for s in stored]
-
-    old = summarize_candles(timeframe="5m", candles=candles,
-                            expected_dts=expected)
-    new = summarize_candle_datetimes(stored, expected)
-    without_expected = summarize_candle_datetimes(stored)
-
-    assert new == old
-    assert without_expected["summary_data"] == old["summary_data"]
-    assert without_expected["summary_expected"] is None
 
 
 @pytest.mark.suppress_stdout

@@ -1127,92 +1127,19 @@ def rangify_candle_times(times: list,
     return ranges
 
 
-def summarize_candles(timeframe: str,
-                      symbol: str = "ES",
-                      candles: list = None,
-                      expected_dts: list = None,
-                      ):
-    """Return a summary of candle datetimes grouped by minute, hour, and date.
-
-    Compares actual candle times against expected times for the given
-    timeframe. When expected_dts is provided the expected minutes, hours,
-    and times are derived dynamically from that list, making the check
-    era-aware and eliminating static per-timeframe hardcoded lists.
-    """
-    if not isinstance(candles, list):
-        raise TypeError(f"candles must be a list, not {type(candles)}")
-    times = set()
-    mins = set()
-    hours = set()
-    dates = set()
-    datetimes = set()
-    dows = set()
-    for c in candles:
-        this_dt = dt_as_dt(c.c_datetime)
-        times.add(str(this_dt.time()))
-        minute = str(this_dt.minute)
-        if len(minute) < 2:
-            minute = "0" + minute
-        mins.add(minute)
-        hour = str(this_dt.hour)
-        if len(hour) < 2:
-            hour = "0" + hour
-        hours.add(hour)
-        dates.add(str(this_dt.date()))
-        datetimes.add(str(this_dt))
-        dows.add(f"{this_dt.weekday()}{this_dt.strftime('%A')}")
-    mins_list = sorted(list(mins))
-    hours_list = sorted(list(hours))
-    times_list = sorted(list(times))
-    dates_list = sorted(list(dates))
-    dows_list_nums = sorted(list(dows))
-    dows_list = []
-    for d in dows_list_nums:
-        dows_list.append(d[1:])
-    summary_data = {"minutes": mins_list,
-                    "hours": hours_list,
-                    "times": times_list,
-                    "dates": dates_list,
-                    "Days of Week": dows_list,
-                    }
-    if expected_dts is not None:
-        exp_minutes = set()
-        exp_hours = set()
-        exp_times = set()
-        for edt in expected_dts:
-            d = dt_as_dt(edt)
-            m = str(d.minute)
-            if len(m) < 2:
-                m = "0" + m
-            exp_minutes.add(m)
-            h = str(d.hour)
-            if len(h) < 2:
-                h = "0" + h
-            exp_hours.add(h)
-            exp_times.add(str(d.time()))
-        summary_expected = {
-            'minutes': sorted(list(exp_minutes)),
-            'hours': sorted(list(exp_hours)),
-            'times': sorted(list(exp_times)),
-        }
-    else:
-        summary_expected = None
-
-    return {"summary_data": summary_data,
-            "summary_expected": summary_expected,
-            }
-
-
 def summarize_candle_datetimes(datetimes: list,
                                expected_datetimes: list = None,
                                ):
     """Return the era summary of candle datetimes given as standard strings.
 
-    Produces the same summary_data and summary_expected as summarize_candles
-    but reads the minute, hour and time straight from each
-    ``YYYY-MM-DD HH:MM:SS`` string rather than parsing every datetime.  Only
-    the distinct times and dates are parsed further, which keeps millions of
-    candles cheap.  Expected datetimes are optional like in summarize_candles.
+    Summarizes the distinct minutes, hours, times, dates and days of week of
+    ``YYYY-MM-DD HH:MM:SS`` datetime strings as ``summary_data``.  When
+    expected_datetimes is given, the expected minutes, hours and times are
+    derived from it as ``summary_expected`` (otherwise None), which makes the
+    comparison era-aware without hardcoded per-timeframe lists.  The minute,
+    hour and time are read straight from each string rather than parsing
+    every datetime; only the distinct times and dates are parsed further,
+    which keeps millions of candles cheap.
     """
     times = {s[11:19] for s in datetimes}
     dates = {s[:10] for s in datetimes}
