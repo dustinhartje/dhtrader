@@ -1492,6 +1492,88 @@ def check_integrity_unclosed_trades(
     }
 
 
+def check_integrity_multiday_trades(
+        collection: str = COLLECTIONS["trades"],
+        bt_id: str = None,
+        ts_id: str = None,
+        ignore: list = None,
+        ):
+    """Check that no stored Trade closes after its market session ends.
+
+    A closed Trade is invalid when its close_dt is later than the next
+    market close after its open_dt for its trading_hours.  A Trade flagged
+    is_open that has a close_dt is also invalid.  Optionally restricts the
+    check to the Trades of one bt_id or one ts_id (not both).  ignore is a
+    list of strings that can appear in a Trade's ts_id, typically all or
+    part of a Backtest's bt_id; Trades matching any of them are not flagged.
+
+    Storage reduces the Trades to their distinct openings with the latest
+    close_dt of each, so only the openings that break the rule are examined
+    further.  See dhmongo.review_trade_latest_closes.
+
+    Does not modify any data.
+
+    Returns:
+        dict with keys:
+
+        - ``status``: "OK" or "ERRORS"
+        - ``invalid_multiday_trades``: number of invalid Trades found
+        - ``multidays``: list of dicts with ts_id, open_dt and close_dt
+    """
+    func = "check_integrity_multiday_trades"
+    if bt_id is not None and ts_id is not None:
+        log.critical(f"{func}: supports bt_id or ts_id, not both. "
+                     f"ts_id={ts_id} bt_id={bt_id}")
+        raise ValueError("Integrity check supports bt_id or ts_id, not "
+                         f"both!  We got ts_id={ts_id} bt_id={bt_id}")
+    log.info(f"{func}: checking {collection} bt_id={bt_id} ts_id={ts_id} "
+             f"ignore={ignore}")
+    time_multiday_check = time.perf_counter()
+    scope = {"bt_id": bt_id, "ts_id": ts_id, "excluded_ts_id_parts": ignore}
+
+    # A Trade is only invalid if some Trade opened at the same moment closes
+    # after the session end, so check each distinct opening once
+    bad_openings = {}
+    for opening in dhm.review_trade_latest_closes(collection, **scope):
+        symbol = get_symbol_by_ticker(opening["symbol"])
+        next_close = symbol.get_next_close(
+            target_dt=opening["open_dt"],
+            trading_hours=opening["trading_hours"],
+        )
+        if dt_as_dt(opening["latest_close_dt"]) > next_close:
+            key = (opening["symbol"], opening["trading_hours"],
+                   opening["open_dt"])
+            bad_openings[key] = next_close
+    openings = [{"symbol": s, "trading_hours": h, "open_dt": o}
+                for s, h, o in bad_openings]
+    records = dhm.find_open_trades_with_close_dt(collection, **scope)
+    for record in dhm.find_trades_by_openings(
+            collection, openings, **scope):
+        key = (record["symbol"], record["trading_hours"],
+               record["open_dt"])
+        if dt_as_dt(record["close_dt"]) > bad_openings[key]:
+            records.append(record)
+
+    multidays = []
+    for record in sorted(records,
+                         key=lambda r: (r["ts_id"], r["open_dt"])):
+        issue = {"ts_id": record["ts_id"],
+                 "open_dt": record["open_dt"],
+                 "close_dt": record["close_dt"]}
+        log.warning(f"Unapproved multiday trade found in storage: {issue}")
+        multidays.append(issue)
+
+    log.info(
+        f"{func}: {collection} elapsed "
+        f"{time.perf_counter() - time_multiday_check:.6f}s"
+    )
+    return {
+        "status": "ERRORS" if multidays else "OK",
+        "invalid_multiday_trades": len(multidays),
+        "multidays": multidays,
+    }
+
+
 def check_integrity_orphaned_images(reference_map: dict):
     """Find stored images not referenced by any parent document.
 
@@ -1750,7 +1832,6 @@ def review_trades(symbol: str = "ES",
                   include_epochs: bool = False,
                   check_integrity: bool = False,
                   show_progress: bool = False,
-                  multi_ok: list = None,
                   orphan_ok: list = None,
                   list_issues: bool = False,
                   out_path: str = None,
@@ -1762,16 +1843,9 @@ def review_trades(symbol: str = "ES",
     Optionally filters by bt_id and/or ts_id.  Earliest and latest dates
     are returned as strings; include_epochs can also provide them as epochs.
 
-    multi_ok should be a list of strings that can appear in a Trade's
-    ts_id, typically all or part of a Backtest's bt_id.  A trade that
-    matches any string in this list will not be flagged for spanning
-    multiple days.
-
     pretty=True returns in a print friendly, multiline, indended string
     format.
     """
-    if multi_ok is None:
-        multi_ok = []
     if orphan_ok is None:
         orphan_ok = []
     review = dhm.review_trades(symbol=symbol,
@@ -1818,7 +1892,6 @@ def review_trades(symbol: str = "ES",
         else:
             raise ValueError("Integrity check supports bt_id or ts_id, not "
                              f"both!  We got ts_id={ts_id} bt_id={bt_id}")
-        multidays = []
         orphaned_test_objects = []
         autoclosed_issues = {}
 
@@ -1907,24 +1980,6 @@ def review_trades(symbol: str = "ES",
                             this_bt_id=t.bt_id,
                             ignore=orphan_ok)
 
-            # Determine if this ts_id allows multiday trades
-            check_multi = True
-            for allowed in multi_ok:
-                if allowed in t.ts_id:
-                    check_multi = False
-                    break
-
-            # Unclosed trades are not multiday trades; they are reported by
-            # check_integrity_unclosed_trades
-            if (check_multi and t.close_dt is not None
-                    and not t.closed_intraday()):
-                this = {"ts_id": t.ts_id,
-                        "open_dt": t.open_dt,
-                        "close_dt": t.close_dt}
-                log.warning("Unapproved multiday trade found in "
-                            f"storage: {this}")
-                multidays.append(this)
-
             # Check autoclosed trades for integrity
             if ("autoclosed" in t.tags
                     and t.close_dt is not None
@@ -1951,9 +2006,6 @@ def review_trades(symbol: str = "ES",
         # Output findings
         status = "OK"
         issues = []
-        if len(multidays) > 0:
-            status = "ERRORS"
-            issues.append(f"{len(multidays)} invalid multiday trades found")
         if len(orphaned_test_objects) > 0:
             status = "ERRORS"
             issues.append(
@@ -1971,7 +2023,6 @@ def review_trades(symbol: str = "ES",
             issues = None
         integrity = {"status": status,
                      "issues": issues,
-                     "invalid_multiday_trades": len(multidays),
                      "orphaned_test_objects_errors": len(
                          orphaned_test_objects),
                      "autoclosed_integrity_issues": len(autoclosed_issues),
@@ -1980,7 +2031,6 @@ def review_trades(symbol: str = "ES",
                      else 0
                      }
         if list_issues:
-            integrity["multidays"] = multidays
             integrity["orphaned_test_objects"] = orphaned_test_objects
             integrity["autoclosed_issues"] = autoclosed_issues
         time_full.stop()
@@ -1995,7 +2045,6 @@ def review_trades(symbol: str = "ES",
         blob = deepcopy(result)
         # Add issue details for disk output if not already included
         if not list_issues:
-            blob["integrity"]["multidays"] = multidays
             blob["integrity"]["orphaned_test_objects"] = (
                 orphaned_test_objects)
             blob["integrity"]["autoclosed_issues"] = autoclosed_issues

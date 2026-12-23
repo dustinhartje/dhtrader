@@ -1286,6 +1286,29 @@ def review_trades(symbol: str,
         return None
 
 
+def _build_trade_scope_query(bt_id: str = None,
+                             ts_id: str = None,
+                             excluded_ts_id_parts: list = None,
+                             ) -> dict:
+    """Return a trade query limited by bt_id / ts_id with ts_ids excluded.
+
+    Trades whose ts_id contains any string in excluded_ts_id_parts are left
+    out.  Callers add their own conditions on other fields.
+    """
+    query = {}
+    if bt_id is not None:
+        query["bt_id"] = bt_id
+    if ts_id is not None:
+        query["ts_id"] = ts_id
+    if excluded_ts_id_parts:
+        pattern = "|".join(re.escape(part) for part in excluded_ts_id_parts)
+        query["ts_id"] = (
+            {"$not": {"$regex": pattern}} if ts_id is None
+            else {"$eq": ts_id, "$not": {"$regex": pattern}}
+        )
+    return query
+
+
 def find_unclosed_trades(collection: str,
                          bt_id: str = None,
                          ts_id: str = None,
@@ -1297,19 +1320,85 @@ def find_unclosed_trades(collection: str,
     contains any string in excluded_ts_id_parts are left out.  Only the
     matching records leave the database.
     """
-    query = {"close_dt": None}
-    if bt_id is not None:
-        query["bt_id"] = bt_id
-    if ts_id is not None:
-        query["ts_id"] = ts_id
-    if excluded_ts_id_parts:
-        pattern = "|".join(re.escape(part) for part in excluded_ts_id_parts)
-        query["ts_id"] = (
-            {"$not": {"$regex": pattern}} if ts_id is None
-            else {"$eq": ts_id, "$not": {"$regex": pattern}}
-        )
+    query = _build_trade_scope_query(bt_id, ts_id, excluded_ts_id_parts)
+    query["close_dt"] = None
     projection = {"_id": 0, "ts_id": 1, "open_dt": 1, "close_dt": 1}
     return list(db[collection].find(query, projection))
+
+
+def find_open_trades_with_close_dt(collection: str,
+                                   bt_id: str = None,
+                                   ts_id: str = None,
+                                   excluded_ts_id_parts: list = None,
+                                   ) -> list:
+    """Return trade records (ts_id, open_dt, close_dt) flagged is_open that
+    also have a close_dt.
+
+    Scope and exclusions work as in find_unclosed_trades.
+    """
+    query = _build_trade_scope_query(bt_id, ts_id, excluded_ts_id_parts)
+    query["is_open"] = True
+    query["close_dt"] = {"$ne": None}
+    projection = {"_id": 0, "ts_id": 1, "open_dt": 1, "close_dt": 1}
+    return list(db[collection].find(query, projection))
+
+
+def review_trade_latest_closes(collection: str,
+                               bt_id: str = None,
+                               ts_id: str = None,
+                               excluded_ts_id_parts: list = None,
+                               ) -> list:
+    """Return the latest close_dt for each distinct trade opening.
+
+    Considers closed trades only (close_dt set and is_open not True), grouped
+    by symbol, trading_hours and open_dt.  Returns dicts with those keys plus
+    ``latest_close_dt``.  Scope and exclusions work as in
+    find_unclosed_trades.
+    """
+    match = _build_trade_scope_query(bt_id, ts_id, excluded_ts_id_parts)
+    match["close_dt"] = {"$ne": None}
+    match["is_open"] = {"$ne": True}
+    group = {"_id": {"symbol": "$symbol",
+                     "trading_hours": "$trading_hours",
+                     "open_dt": "$open_dt"},
+             "latest_close_dt": {"$max": "$close_dt"}}
+    result = []
+    for doc in db[collection].aggregate([{"$match": match},
+                                         {"$group": group}],
+                                        allowDiskUse=True):
+        result.append({"symbol": doc["_id"]["symbol"],
+                       "trading_hours": doc["_id"]["trading_hours"],
+                       "open_dt": doc["_id"]["open_dt"],
+                       "latest_close_dt": doc["latest_close_dt"]})
+    return result
+
+
+def find_trades_by_openings(collection: str,
+                            openings: list,
+                            bt_id: str = None,
+                            ts_id: str = None,
+                            excluded_ts_id_parts: list = None,
+                            batch_size: int = 500,
+                            ) -> list:
+    """Return closed trade records for the given openings.
+
+    Each opening is a dict with symbol, trading_hours and open_dt.  Records
+    carry ts_id, open_dt, close_dt, symbol and trading_hours.  Scope and
+    exclusions work as in find_unclosed_trades.
+    """
+    result = []
+    projection = {"_id": 0, "ts_id": 1, "open_dt": 1, "close_dt": 1,
+                  "symbol": 1, "trading_hours": 1}
+    for start in range(0, len(openings), batch_size):
+        query = _build_trade_scope_query(bt_id, ts_id, excluded_ts_id_parts)
+        query["close_dt"] = {"$ne": None}
+        query["is_open"] = {"$ne": True}
+        query["$or"] = [{"symbol": o["symbol"],
+                         "trading_hours": o["trading_hours"],
+                         "open_dt": o["open_dt"]}
+                        for o in openings[start:start + batch_size]]
+        result.extend(db[collection].find(query, projection))
+    return result
 
 
 def delete_trades_by_field(symbol: str,

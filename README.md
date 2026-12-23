@@ -178,6 +178,13 @@ quality:
   `bt_id` or `ts_id`. Counts and compares in storage without loading Trades.
   Returns a dict with `status`, `total_trades`, `unique_trades`,
   `duplicate_trades`, and `duplicates`.
+- **`check_integrity_multiday_trades(collection, bt_id, ts_id, ignore)`** —
+  finds stored Trades that close after the market session they opened in has
+  ended, or that are flagged open yet have a `close_dt`. Optionally limited to
+  one `bt_id` or `ts_id`; Trades whose `ts_id` contains any `ignore` string
+  are skipped. Storage reduces Trades to their distinct openings, so only the
+  offending Trades are retrieved. Returns a dict with `status`,
+  `invalid_multiday_trades`, and `multidays`.
 - **`check_integrity_no_nameless_objects()`** — finds documents without a valid
   `name` field across all managed collections.
 - **`check_integrity_unclosed_trades(collection, bt_id, ts_id, ignore)`** —
