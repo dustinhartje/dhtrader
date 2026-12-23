@@ -1574,6 +1574,76 @@ def check_integrity_multiday_trades(
     }
 
 
+def check_integrity_autoclosed_trades(
+        symbol: str = "ES",
+        collection: str = COLLECTIONS["trades"],
+        bt_id: str = None,
+        ts_id: str = None,
+        ):
+    """Check that early autoclosed Trades have their matching Event.
+
+    A Trade tagged ``autoclosed`` that closes at any time other than the
+    regular 15:55:00 autoclose was closed early for an Event, which must
+    start 5 minutes after the Trade's close_dt.  Optionally restricts the
+    check to the Trades of one bt_id or one ts_id (not both).
+
+    Storage counts the candidate Trades per close_dt, so each distinct
+    close_dt is compared against the symbol's Event start times once.  See
+    dhmongo.count_autoclosed_trades_by_close_dt.
+
+    Does not modify any data.
+
+    Returns:
+        dict with keys:
+
+        - ``status``: "OK" or "ERRORS"
+        - ``autoclosed_integrity_issues``: number of distinct close_dt
+          values with no matching Event
+        - ``total_autoclosed_bad_trades``: number of Trades at those
+          close_dt values
+        - ``autoclosed_issues``: dict of close_dt to its Trade count
+    """
+    func = "check_integrity_autoclosed_trades"
+    if bt_id is not None and ts_id is not None:
+        log.critical(f"{func}: supports bt_id or ts_id, not both. "
+                     f"ts_id={ts_id} bt_id={bt_id}")
+        raise ValueError("Integrity check supports bt_id or ts_id, not "
+                         f"both!  We got ts_id={ts_id} bt_id={bt_id}")
+    log.info(f"{func}: checking {symbol} {collection} bt_id={bt_id} "
+             f"ts_id={ts_id}")
+    time_autoclosed_check = time.perf_counter()
+    close_dt_counts = dhm.count_autoclosed_trades_by_close_dt(
+        collection, symbol=symbol, bt_id=bt_id, ts_id=ts_id,
+    )
+
+    autoclosed_issues = {}
+    if close_dt_counts:
+        event_start_times = {
+            event.start_dt for event in get_events(symbol=symbol)
+        }
+        for close_dt, count in close_dt_counts.items():
+            expected_start = dt_as_str(
+                dt_as_dt(close_dt) + timedelta(minutes=5)
+            )
+            if expected_start not in event_start_times:
+                autoclosed_issues[close_dt] = count
+                log.warning(
+                    f"Autoclosed trade integrity issue: "
+                    f"close_dt={close_dt}, expected event at "
+                    f"{expected_start} not found")
+
+    log.info(
+        f"{func}: {collection} elapsed "
+        f"{time.perf_counter() - time_autoclosed_check:.6f}s"
+    )
+    return {
+        "status": "ERRORS" if autoclosed_issues else "OK",
+        "autoclosed_integrity_issues": len(autoclosed_issues),
+        "total_autoclosed_bad_trades": sum(autoclosed_issues.values()),
+        "autoclosed_issues": autoclosed_issues,
+    }
+
+
 def check_integrity_orphaned_images(reference_map: dict):
     """Find stored images not referenced by any parent document.
 
@@ -1893,7 +1963,6 @@ def review_trades(symbol: str = "ES",
             raise ValueError("Integrity check supports bt_id or ts_id, not "
                              f"both!  We got ts_id={ts_id} bt_id={bt_id}")
         orphaned_test_objects = []
-        autoclosed_issues = {}
 
         def contains_test_marker(value):
             """Check for substrings only used in unit test objects."""
@@ -1939,14 +2008,6 @@ def review_trades(symbol: str = "ES",
                             this_bt_id=b.get("bt_id"),
                             ignore=orphan_ok)
 
-        # Cache all events for autoclosed trade integrity checking
-        log_say("Caching all events for autoclosed integrity checks")
-        all_events = get_events(symbol="ES")
-        # Create a set of event start_dt strings for fast lookup
-        event_start_times = {event.start_dt for event in all_events}
-        log_say(f"Cached {len(event_start_times)} unique event "
-                f"start times")
-
         # Start a progress bar for TradeSeries orphan checks
         bar_total = len(all_ts)
         pbar = start_progbar(show_progress, bar_total,
@@ -1970,8 +2031,7 @@ def review_trades(symbol: str = "ES",
         pbar = start_progbar(show_progress, bar_total,
                              "Trades checked")
 
-        # Loop through Trades for orphan, multiday, and autoclosed-event
-        # integrity checks
+        # Loop through Trades for orphan integrity checks
         for i, t in enumerate(all_trades):
             update_progbar(pbar, i, bar_total)
             append_orphaned(object_type="trade",
@@ -1979,28 +2039,6 @@ def review_trades(symbol: str = "ES",
                             this_ts_id=t.ts_id,
                             this_bt_id=t.bt_id,
                             ignore=orphan_ok)
-
-            # Check autoclosed trades for integrity
-            if ("autoclosed" in t.tags
-                    and t.close_dt is not None
-                    and t.close_time != "15:55:00"):
-                # Calculate expected event start time (5 min after close)
-                close_dt_obj = dt_as_dt(t.close_dt)
-                expected_event_start = close_dt_obj + timedelta(
-                    minutes=5)
-                expected_start_str = dt_as_str(
-                    expected_event_start)
-                # Check if expected event start time exists in cached
-                # events
-                if expected_start_str not in event_start_times:
-                    # No matching event found, record integrity issue
-                    if t.close_dt not in autoclosed_issues:
-                        autoclosed_issues[t.close_dt] = 0
-                    autoclosed_issues[t.close_dt] += 1
-                    log.warning(
-                        f"Autoclosed trade integrity issue: "
-                        f"close_dt={t.close_dt}, expected event at "
-                        f"{expected_start_str} not found")
         finish_progbar(pbar)
 
         # Output findings
@@ -2012,27 +2050,15 @@ def review_trades(symbol: str = "ES",
                 f"{len(orphaned_test_objects)} orphaned_test_objects "
                 "errors found"
             )
-        if len(autoclosed_issues) > 0:
-            status = "ERRORS"
-            total_autoclosed_bad = sum(autoclosed_issues.values())
-            issues.append(
-                f"{total_autoclosed_bad} autoclosed trade integrity "
-                f"issues found across {len(autoclosed_issues)} unique "
-                f"close_dt values")
         if len(issues) == 0:
             issues = None
         integrity = {"status": status,
                      "issues": issues,
                      "orphaned_test_objects_errors": len(
                          orphaned_test_objects),
-                     "autoclosed_integrity_issues": len(autoclosed_issues),
-                     "total_autoclosed_bad_trades": sum(
-                         autoclosed_issues.values()) if autoclosed_issues
-                     else 0
                      }
         if list_issues:
             integrity["orphaned_test_objects"] = orphaned_test_objects
-            integrity["autoclosed_issues"] = autoclosed_issues
         time_full.stop()
         print(time_full.summary())
     else:
@@ -2047,7 +2073,6 @@ def review_trades(symbol: str = "ES",
         if not list_issues:
             blob["integrity"]["orphaned_test_objects"] = (
                 orphaned_test_objects)
-            blob["integrity"]["autoclosed_issues"] = autoclosed_issues
         with open(filename, "w") as f:
             f.write(json.dumps(blob))
         log_say(f"Wrote integrity results and issues to {filename}")

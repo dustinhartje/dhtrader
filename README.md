@@ -173,6 +173,14 @@ entries.
 `dhstore.py` exposes integrity check functions used to audit stored data
 quality:
 
+- **`check_integrity_autoclosed_trades(symbol, collection, bt_id, ts_id)`** —
+  checks that Trades tagged `autoclosed` that closed at any time other than
+  the regular 15:55:00 have an Event starting 5 minutes after their
+  `close_dt`. Optionally limited to one `bt_id` or `ts_id`. Storage counts the
+  candidate Trades per `close_dt`, so each distinct `close_dt` is checked
+  once. Returns a dict with `status`, `autoclosed_integrity_issues`,
+  `total_autoclosed_bad_trades`, and `autoclosed_issues` (`close_dt` to Trade
+  count).
 - **`check_integrity_duplicate_trades(collection, bt_id, ts_id)`** — checks that
   no two stored Trades share the same `ts_id` and `open_dt`, optionally for one
   `bt_id` or `ts_id`. Counts and compares in storage without loading Trades.

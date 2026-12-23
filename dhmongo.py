@@ -1401,6 +1401,28 @@ def find_trades_by_openings(collection: str,
     return result
 
 
+def count_autoclosed_trades_by_close_dt(collection: str,
+                                        symbol: str,
+                                        bt_id: str = None,
+                                        ts_id: str = None,
+                                        ) -> dict:
+    """Return a dict of close_dt: trade count for early autoclosed trades.
+
+    Considers trades of symbol tagged ``autoclosed`` whose close_dt is set
+    and whose close time is not the regular 15:55:00 autoclose.  Optionally
+    restricts to one bt_id or ts_id.
+    """
+    match = _build_trade_scope_query(bt_id, ts_id)
+    match["symbol"] = symbol
+    match["tags"] = "autoclosed"
+    match["close_dt"] = {"$ne": None, "$not": {"$regex": " 15:55:00$"}}
+    group = {"_id": "$close_dt", "count": {"$sum": 1}}
+    return {doc["_id"]: doc["count"]
+            for doc in db[collection].aggregate([{"$match": match},
+                                                 {"$group": group}],
+                                                allowDiskUse=True)}
+
+
 def delete_trades_by_field(symbol: str,
                            field: str,
                            value,

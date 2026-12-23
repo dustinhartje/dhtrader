@@ -73,6 +73,7 @@ from .dhutil import (
 
 try:
     from .dhstore import (
+        check_integrity_autoclosed_trades,
         check_integrity_duplicate_trades,
         check_integrity_future_datetimes,
         check_integrity_multiday_trades,
@@ -159,6 +160,7 @@ __all__ = [
     'candle_is_complete',
     'Chart',
     'bulk_upsert_documents',
+    'check_integrity_autoclosed_trades',
     'check_integrity_duplicate_trades',
     'check_integrity_future_datetimes',
     'check_integrity_multiday_trades',
