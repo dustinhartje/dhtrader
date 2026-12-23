@@ -217,12 +217,6 @@ quality:
   whose `image_id` is not referenced by any document in the caller-supplied map
   of `{collection: [field_paths]}`. Uses `distinct()` per field path so indexes
   are leveraged rather than loading full documents.
-- **`check_integrity_tradeseries_trade_overlaps(bt_id)`** — finds Trades that
-  open in the same timeframe bar their predecessor in the same TradeSeries
-  closed in. Loads every stored Trade of each TradeSeries (optionally only
-  those of one `bt_id`), including Trades outside the TradeSeries dates, so it
-  scales with the number of stored Trades. Returns a dict with `status`,
-  `trade_overlap_errors`, and `trade_overlaps`.
 
 ### Checking Your MongoDB Setup
 

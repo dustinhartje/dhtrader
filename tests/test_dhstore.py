@@ -14,7 +14,6 @@ from dhtrader import (
     bulk_upsert_documents,
     check_integrity_multiday_trades,
     check_integrity_no_test_orphans,
-    check_integrity_tradeseries_trade_overlaps,
     check_integrity_unclosed_trades,
     COLLECTIONS,
     COLL_PATTERNS,
@@ -38,7 +37,6 @@ from dhtrader import (
 )
 import dhtrader.dhmongo as _dhm
 import dhtrader.dhstore as _dhs
-import dhtrader.dhtypes as _dht
 from .conftest import is_valid_uuid
 
 
@@ -145,45 +143,6 @@ def test_check_integrity_future_datetimes_rechecks_fetched_timestamps(
     assert existing_document[field] == timestamp(
         scan_start - timedelta(seconds=1),
     )
-
-
-@pytest.mark.parametrize("bt_id", [None, "DELETEME_integrity_backtest"])
-def test_trade_overlap_check_includes_trades_outside_series_dates(
-        monkeypatch, bt_id):
-    """Find Trade overlaps even outside the TradeSeries date limits."""
-    series = TradeSeries(
-        start_dt="2099-01-02 00:00:00", end_dt="2099-01-03 00:00:00",
-        timeframe="5m", trading_hours="rth", symbol=Mock(),
-        ts_id="DELETEME_integrity_series", bt_id=bt_id,
-    )
-    trades = [
-        Mock(open_epoch=1, open_dt="2099-01-01 09:35:00",
-             close_dt="2099-01-01 09:45:00"),
-        Mock(open_epoch=2, open_dt="2099-01-01 09:45:00",
-             close_dt="2099-01-01 09:55:00"),
-    ]
-    retrieve = Mock(return_value=trades)
-    load = Mock(wraps=series.load_trades)
-    monkeypatch.setattr(_dht, "get_trades_by_field", retrieve)
-    monkeypatch.setattr(series, "load_trades", load)
-    monkeypatch.setattr(
-        _dhs, "get_all_tradeseries", Mock(return_value=[series]),
-    )
-    monkeypatch.setattr(
-        _dhs, "get_tradeseries_by_field", Mock(return_value=[series]),
-    )
-
-    result = check_integrity_tradeseries_trade_overlaps(bt_id=bt_id)
-
-    load.assert_called_once_with(start_dt=None, end_dt=None)
-    retrieve.assert_called_once_with(field="ts_id", values=series.ts_id)
-    assert result["status"] == "ERRORS"
-    assert result["trade_overlap_errors"] == 1
-    overlaps = result["trade_overlaps"]
-    assert len(overlaps) == 1
-    assert overlaps[0]["trade_open"] == "2099-01-01 09:45:00"
-    assert overlaps[0]["prev_trade_open"] == "2099-01-01 09:35:00"
-    assert series.trades == []
 
 
 @pytest.mark.parametrize("list_value", [False, True])
@@ -413,7 +372,6 @@ def test_Backtest_TradeSeries_and_Trade_integrity_checks(
 
     Storage Usage: store_tradeseries, store_backtests, store_trades,
     get_tradeseries_by_field, get_trades_by_field,
-    check_integrity_tradeseries_trade_overlaps,
     check_integrity_no_test_orphans.
     """
     bt = "DELETEME_DHSTORE_TESTS"
@@ -450,11 +408,6 @@ def test_Backtest_TradeSeries_and_Trade_integrity_checks(
     stored = get_trades_by_field(field="bt_id", values=bt)
     assert len(stored) == 2
 
-    # Confirm storage integrity check against sample bt_id passes
-    r = check_integrity_tradeseries_trade_overlaps(bt_id=bt)
-    assert r["status"] == "OK"
-    assert r["trade_overlaps"] == []
-
     # Confirm orphan check against bt_id passes, ignoring test bt
     r = check_integrity_no_test_orphans(bt_id=bt, ignore=[bt])
     assert r["status"] == "OK"
@@ -462,109 +415,6 @@ def test_Backtest_TradeSeries_and_Trade_integrity_checks(
 
     # Clean from storage and verify gone
     ts_good.delete_from_storage(include_trades=True)
-    stored = get_tradeseries_by_field(field="bt_id", value=bt)
-    assert len(stored) == 0
-    stored = get_trades_by_field(field="bt_id", values=bt)
-    assert len(stored) == 0
-
-    # Store TradeSeries with multiple Trades opening in the same bar
-    same_bar_name = f"{bt}_same_bar_fail"
-    cleanup_dhstore_storage(same_bar_name)
-    ts_fail = TradeSeries(start_dt="2099-01-05 00:00:00",
-                          end_dt="2099-01-06 00:00:00",
-                          timeframe="e1h",
-                          trading_hours="eth",
-                          symbol="ES",
-                          name=same_bar_name,
-                          params_str="",
-                          ts_id=same_bar_name,
-                          bt_id=bt)
-    ts_fail.add_trade(Trade(
-        open_dt="2099-01-05 10:03:24", direction="long",
-        close_dt="2099-01-05 10:45:32", timeframe="e1h", trading_hours="eth",
-        entry_price=5000, exit_price=5001, high_price=5005, low_price=4995,
-        prof_target=5001, stop_target=4000,
-        name=same_bar_name,
-        ts_id=ts_fail.ts_id, bt_id=ts_fail.bt_id))
-    ts_fail.add_trade(Trade(
-        open_dt="2099-01-05 10:23:25", direction="long",
-        close_dt="2099-01-05 12:32:15", timeframe="e1h", trading_hours="eth",
-        entry_price=5000, exit_price=5001, high_price=5005, low_price=4995,
-        prof_target=5001, stop_target=4000,
-        name=same_bar_name,
-        ts_id=ts_fail.ts_id, bt_id=ts_fail.bt_id))
-    store_tradeseries([ts_fail], include_trades=True)
-    stored = get_tradeseries_by_field(field="bt_id", value=bt)
-    assert len(stored) == 1
-    stored = get_trades_by_field(field="bt_id", values=bt)
-    assert len(stored) == 2
-
-    # Confirm storage integrity check fails for sample bt_id
-    r = check_integrity_tradeseries_trade_overlaps(bt_id=bt)
-    assert r["status"] == "ERRORS"
-    assert r["trade_overlaps"] == [
-        {"issue_type": "Trade timeframe bar overlap",
-         "ts_id": same_bar_name,
-         "timeframe": "e1h",
-         "trade_open": "2099-01-05 10:23:25",
-         "trade_open_tf": "2099-01-05 10:00:00",
-         "prev_trade_open": "2099-01-05 10:03:24",
-         "prev_trade_close": "2099-01-05 10:45:32",
-         "prev_trade_close_tf": "2099-01-05 10:00:00"}]
-
-    # Clean from storage and verify gone
-    ts_fail.delete_from_storage(include_trades=True)
-    stored = get_tradeseries_by_field(field="bt_id", value=bt)
-    assert len(stored) == 0
-    stored = get_trades_by_field(field="bt_id", values=bt)
-    assert len(stored) == 0
-
-    # Store TradeSeries with a Trade opening in the same bar that the prior
-    # Trade closed in, after running past the original opening bar
-    next_bar_name = f"{bt}_next_bar_fail"
-    cleanup_dhstore_storage(next_bar_name)
-    ts_fail = TradeSeries(start_dt="2099-01-05 00:00:00",
-                          end_dt="2099-01-06 00:00:00",
-                          timeframe="e1h",
-                          trading_hours="eth",
-                          symbol="ES",
-                          name=next_bar_name,
-                          params_str="",
-                          ts_id=next_bar_name,
-                          bt_id=bt)
-    ts_fail.add_trade(Trade(
-        open_dt="2099-01-05 10:03:24", direction="long",
-        close_dt="2099-01-05 11:45:32", timeframe="e1h", trading_hours="eth",
-        entry_price=5000, exit_price=5001, high_price=5005, low_price=4995,
-        prof_target=5001, stop_target=4000,
-        name=next_bar_name,
-        ts_id=ts_fail.ts_id, bt_id=ts_fail.bt_id))
-    ts_fail.add_trade(Trade(
-        open_dt="2099-01-05 11:53:18", direction="long",
-        close_dt="2099-01-05 12:32:15", timeframe="e1h", trading_hours="eth",
-        entry_price=5000, exit_price=5001, high_price=5005, low_price=4995,
-        prof_target=5001, stop_target=4000,
-        name=next_bar_name,
-        ts_id=ts_fail.ts_id, bt_id=ts_fail.bt_id))
-    store_tradeseries([ts_fail], include_trades=True)
-    stored = get_tradeseries_by_field(field="bt_id", value=bt)
-    assert len(stored) == 1
-    stored = get_trades_by_field(field="bt_id", values=bt)
-    assert len(stored) == 2
-    # Confirm storage integrity check against sample bt_id fails
-    r = check_integrity_tradeseries_trade_overlaps(bt_id=bt)
-    assert r["status"] == "ERRORS"
-    assert r["trade_overlaps"] == [
-        {'issue_type': 'Trade timeframe bar overlap',
-         'ts_id': next_bar_name,
-         'timeframe': 'e1h',
-         'trade_open': '2099-01-05 11:53:18',
-         'trade_open_tf': '2099-01-05 11:00:00',
-         'prev_trade_open': '2099-01-05 10:03:24',
-         'prev_trade_close': '2099-01-05 11:45:32',
-         'prev_trade_close_tf': '2099-01-05 11:00:00'}]
-    # Clean from storage and verify gone
-    ts_fail.delete_from_storage(include_trades=True)
     stored = get_tradeseries_by_field(field="bt_id", value=bt)
     assert len(stored) == 0
     stored = get_trades_by_field(field="bt_id", values=bt)

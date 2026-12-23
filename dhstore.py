@@ -25,7 +25,7 @@ from .dhtypes import (
     TradePlan, StoredImage)
 from .dhcommon import (
     dt_as_str, dt_as_dt, dt_from_epoch, dt_to_epoch, valid_timeframe,
-    this_candle_start, summarize_candles, log_say, sort_dict,
+    summarize_candles, log_say, sort_dict,
     rangify_candle_times, expected_candle_datetimes, new_uuid,
     ProgBar, OperationTimer,
     DEFAULT_OBJ_NAME, MARKET_ERAS)
@@ -1550,77 +1550,6 @@ def check_integrity_unclosed_trades(
         "status": "ERRORS" if unclosed_trades else "OK",
         "unclosed_trade_errors": len(unclosed_trades),
         "unclosed_trades": unclosed_trades,
-    }
-
-
-def check_integrity_tradeseries_trade_overlaps(bt_id: str = None):
-    """Check that no Trade opens in the bar its predecessor closed in.
-
-    Loads every stored Trade of each TradeSeries, including those outside the
-    TradeSeries start_dt and end_dt, and compares each Trade with the one
-    before it.  Optionally restricts the check to the TradeSeries of one
-    bt_id.  Trades must be loaded to determine their timeframe bars, so this
-    check scales with the number of stored Trades.
-
-    Does not modify any data.
-
-    Returns:
-        dict with keys:
-
-        - ``status``: "OK" or "ERRORS"
-        - ``trade_overlap_errors``: number of overlaps found
-        - ``trade_overlaps``: list of dicts with issue_type, ts_id,
-          timeframe, trade_open, trade_open_tf, prev_trade_open,
-          prev_trade_close and prev_trade_close_tf
-    """
-    func = "check_integrity_tradeseries_trade_overlaps"
-    log.info(f"{func}: checking TradeSeries bt_id={bt_id}")
-    time_overlap_check = time.perf_counter()
-    if bt_id is None:
-        all_ts = get_all_tradeseries()
-    else:
-        all_ts = get_tradeseries_by_field(field="bt_id",
-                                          value=bt_id,
-                                          include_trades=False)
-    trade_overlaps = []
-    for ts in all_ts:
-        log.debug(f"{func}: checking ts_id={ts.ts_id}")
-        ts.load_trades(start_dt=None, end_dt=None)
-        last_trade = None
-        last_close_tf = None
-        for t in ts.trades:
-            # Capture the parent timeframe bars that we open and close in
-            open_tf = this_candle_start(dt=t.open_dt,
-                                        timeframe=ts.timeframe)
-            close_tf = this_candle_start(dt=t.close_dt,
-                                         timeframe=ts.timeframe)
-            # Opening in the same bar the prior Trade closed in is not
-            # expected
-            if last_trade is not None and open_tf == last_close_tf:
-                issue = {"issue_type": "Trade timeframe bar overlap",
-                         "ts_id": ts.ts_id,
-                         "timeframe": ts.timeframe,
-                         "trade_open": str(t.open_dt),
-                         "trade_open_tf": str(open_tf),
-                         "prev_trade_open": str(last_trade.open_dt),
-                         "prev_trade_close": str(last_trade.close_dt),
-                         "prev_trade_close_tf": str(last_close_tf),
-                         }
-                log.warning(f"Trade timeframe bar overlap found: {issue}")
-                trade_overlaps.append(issue)
-            last_trade = t
-            last_close_tf = close_tf
-        # Reclaim memory
-        ts.trades.clear()
-
-    log.info(
-        f"{func}: elapsed "
-        f"{time.perf_counter() - time_overlap_check:.6f}s"
-    )
-    return {
-        "status": "ERRORS" if trade_overlaps else "OK",
-        "trade_overlap_errors": len(trade_overlaps),
-        "trade_overlaps": trade_overlaps,
     }
 
 
