@@ -1436,6 +1436,62 @@ def check_integrity_duplicate_trades(
     }
 
 
+def check_integrity_unclosed_trades(
+        collection: str = COLLECTIONS["trades"],
+        bt_id: str = None,
+        ts_id: str = None,
+        ignore: list = None,
+        ):
+    """Check that no stored Trade is missing its close_dt.
+
+    Optionally restricts the check to the Trades of one bt_id or one ts_id
+    (not both).  ignore is a list of strings that can appear in a Trade's
+    ts_id, typically all or part of a Backtest's bt_id; Trades matching any
+    of them are not flagged.  Only the unclosed Trades are retrieved from
+    storage.  See dhmongo.find_unclosed_trades.
+
+    Does not modify any data.
+
+    Returns:
+        dict with keys:
+
+        - ``status``: "OK" or "ERRORS"
+        - ``unclosed_trade_errors``: number of unclosed Trades found
+        - ``unclosed_trades``: list of dicts with issue_type, ts_id,
+          open_dt and close_dt
+    """
+    func = "check_integrity_unclosed_trades"
+    if bt_id is not None and ts_id is not None:
+        log.critical(f"{func}: supports bt_id or ts_id, not both. "
+                     f"ts_id={ts_id} bt_id={bt_id}")
+        raise ValueError("Integrity check supports bt_id or ts_id, not "
+                         f"both!  We got ts_id={ts_id} bt_id={bt_id}")
+    log.info(f"{func}: checking {collection} bt_id={bt_id} ts_id={ts_id} "
+             f"ignore={ignore}")
+    time_unclosed_check = time.perf_counter()
+    records = dhm.find_unclosed_trades(
+        collection, bt_id=bt_id, ts_id=ts_id, excluded_ts_id_parts=ignore,
+    )
+    unclosed_trades = []
+    for record in records:
+        issue = {"issue_type": "unclosed_trade",
+                 "ts_id": record["ts_id"],
+                 "open_dt": record["open_dt"],
+                 "close_dt": record.get("close_dt")}
+        log.warning(f"Unclosed trade found in storage: {issue}")
+        unclosed_trades.append(issue)
+
+    log.info(
+        f"{func}: {collection} elapsed "
+        f"{time.perf_counter() - time_unclosed_check:.6f}s"
+    )
+    return {
+        "status": "ERRORS" if unclosed_trades else "OK",
+        "unclosed_trade_errors": len(unclosed_trades),
+        "unclosed_trades": unclosed_trades,
+    }
+
+
 def check_integrity_orphaned_images(reference_map: dict):
     """Find stored images not referenced by any parent document.
 
@@ -1763,7 +1819,6 @@ def review_trades(symbol: str = "ES",
             raise ValueError("Integrity check supports bt_id or ts_id, not "
                              f"both!  We got ts_id={ts_id} bt_id={bt_id}")
         multidays = []
-        unclosed_trades = []
         orphaned_test_objects = []
         autoclosed_issues = {}
 
@@ -1859,24 +1914,16 @@ def review_trades(symbol: str = "ES",
                     check_multi = False
                     break
 
-            if check_multi:
-                # First flag as unclosed if no close_dt set
-                if t.close_dt is None:
-                    this = {"issue_type": "unclosed_trade",
-                            "ts_id": t.ts_id,
-                            "open_dt": t.open_dt,
-                            "close_dt": t.close_dt}
-                    log.warning("Unclosed trade found in storage: "
-                                f"{this}")
-                    unclosed_trades.append(this)
-                # Then check for multiday trades
-                elif not t.closed_intraday():
-                    this = {"ts_id": t.ts_id,
-                            "open_dt": t.open_dt,
-                            "close_dt": t.close_dt}
-                    log.warning("Unapproved multiday trade found in "
-                                f"storage: {this}")
-                    multidays.append(this)
+            # Unclosed trades are not multiday trades; they are reported by
+            # check_integrity_unclosed_trades
+            if (check_multi and t.close_dt is not None
+                    and not t.closed_intraday()):
+                this = {"ts_id": t.ts_id,
+                        "open_dt": t.open_dt,
+                        "close_dt": t.close_dt}
+                log.warning("Unapproved multiday trade found in "
+                            f"storage: {this}")
+                multidays.append(this)
 
             # Check autoclosed trades for integrity
             if ("autoclosed" in t.tags
@@ -1907,10 +1954,6 @@ def review_trades(symbol: str = "ES",
         if len(multidays) > 0:
             status = "ERRORS"
             issues.append(f"{len(multidays)} invalid multiday trades found")
-        if len(unclosed_trades) > 0:
-            status = "ERRORS"
-            issues.append(f"{len(unclosed_trades)} unclosed_trade errors "
-                          "found")
         if len(orphaned_test_objects) > 0:
             status = "ERRORS"
             issues.append(
@@ -1929,7 +1972,6 @@ def review_trades(symbol: str = "ES",
         integrity = {"status": status,
                      "issues": issues,
                      "invalid_multiday_trades": len(multidays),
-                     "unclosed_trade_errors": len(unclosed_trades),
                      "orphaned_test_objects_errors": len(
                          orphaned_test_objects),
                      "autoclosed_integrity_issues": len(autoclosed_issues),
@@ -1939,7 +1981,6 @@ def review_trades(symbol: str = "ES",
                      }
         if list_issues:
             integrity["multidays"] = multidays
-            integrity["unclosed_trades"] = unclosed_trades
             integrity["orphaned_test_objects"] = orphaned_test_objects
             integrity["autoclosed_issues"] = autoclosed_issues
         time_full.stop()
@@ -1955,7 +1996,6 @@ def review_trades(symbol: str = "ES",
         # Add issue details for disk output if not already included
         if not list_issues:
             blob["integrity"]["multidays"] = multidays
-            blob["integrity"]["unclosed_trades"] = unclosed_trades
             blob["integrity"]["orphaned_test_objects"] = (
                 orphaned_test_objects)
             blob["integrity"]["autoclosed_issues"] = autoclosed_issues

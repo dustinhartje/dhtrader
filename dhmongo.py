@@ -1286,6 +1286,32 @@ def review_trades(symbol: str,
         return None
 
 
+def find_unclosed_trades(collection: str,
+                         bt_id: str = None,
+                         ts_id: str = None,
+                         excluded_ts_id_parts: list = None,
+                         ) -> list:
+    """Return trade records (ts_id, open_dt, close_dt) with no close_dt.
+
+    Optionally restricts to one bt_id or ts_id.  Trades whose ts_id
+    contains any string in excluded_ts_id_parts are left out.  Only the
+    matching records leave the database.
+    """
+    query = {"close_dt": None}
+    if bt_id is not None:
+        query["bt_id"] = bt_id
+    if ts_id is not None:
+        query["ts_id"] = ts_id
+    if excluded_ts_id_parts:
+        pattern = "|".join(re.escape(part) for part in excluded_ts_id_parts)
+        query["ts_id"] = (
+            {"$not": {"$regex": pattern}} if ts_id is None
+            else {"$eq": ts_id, "$not": {"$regex": pattern}}
+        )
+    projection = {"_id": 0, "ts_id": 1, "open_dt": 1, "close_dt": 1}
+    return list(db[collection].find(query, projection))
+
+
 def delete_trades_by_field(symbol: str,
                            field: str,
                            value,

@@ -180,6 +180,11 @@ quality:
   `duplicate_trades`, and `duplicates`.
 - **`check_integrity_no_nameless_objects()`** — finds documents without a valid
   `name` field across all managed collections.
+- **`check_integrity_unclosed_trades(collection, bt_id, ts_id, ignore)`** —
+  finds stored Trades with no `close_dt`, optionally for one `bt_id` or
+  `ts_id`. Trades whose `ts_id` contains any `ignore` string are skipped.
+  Only the unclosed Trades are retrieved. Returns a dict with `status`,
+  `unclosed_trade_errors`, and `unclosed_trades`.
 - **`check_integrity_unique_fields(collection, fields, query)`** — checks that
   the named fields in a collection have non-empty, unique values. Returns a dict
   with `status`, `total_docs`, and a `fields` sub-dict keyed by field name; each

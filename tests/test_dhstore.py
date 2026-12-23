@@ -12,6 +12,7 @@ import pytest
 from dhtrader import (
     Backtest,
     bulk_upsert_documents,
+    check_integrity_unclosed_trades,
     COLLECTIONS,
     COLL_PATTERNS,
     count_records,
@@ -648,19 +649,21 @@ def test_Backtest_TradeSeries_and_Trade_integrity_checks(
     t_unclosed.is_open = True
     ts_fail.add_trade(t_unclosed)
     store_tradeseries([ts_fail], include_trades=True)
+    r = check_integrity_unclosed_trades(bt_id=bt)
+    assert r["status"] == "ERRORS"
+    assert r["unclosed_trade_errors"] == 1
+    assert r["unclosed_trades"][0]["issue_type"] == "unclosed_trade"
+    assert r["unclosed_trades"][0]["ts_id"] == unclosed_name
+    # Unclosed Trades are not also reported as multiday trades
     r = review_trades(bt_id=bt,
                       check_integrity=True,
-                      list_issues=True,
                       orphan_ok=[bt])
-    assert r["integrity"]["status"] == "ERRORS"
-    assert r["integrity"]["unclosed_trade_errors"] == 1
     assert r["integrity"]["invalid_multiday_trades"] == 0
-    assert r["integrity"]["issues"] == [
-        "1 unclosed_trade errors found"
-    ]
-    assert r["integrity"]["unclosed_trades"][0]["issue_type"] == (
-        "unclosed_trade"
-    )
+    assert r["integrity"]["issues"] is None
+    # Confirm the ignore list passes otherwise unclosed Trades
+    r = check_integrity_unclosed_trades(bt_id=bt, ignore=[bt])
+    assert r["status"] == "OK"
+    assert r["unclosed_trades"] == []
     ts_fail.delete_from_storage(include_trades=True)
 
     # Confirm orphaned_test_objects catches all supported object types
