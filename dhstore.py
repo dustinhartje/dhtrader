@@ -1553,6 +1553,77 @@ def check_integrity_unclosed_trades(
     }
 
 
+def check_integrity_tradeseries_trade_overlaps(bt_id: str = None):
+    """Check that no Trade opens in the bar its predecessor closed in.
+
+    Loads every stored Trade of each TradeSeries, including those outside the
+    TradeSeries start_dt and end_dt, and compares each Trade with the one
+    before it.  Optionally restricts the check to the TradeSeries of one
+    bt_id.  Trades must be loaded to determine their timeframe bars, so this
+    check scales with the number of stored Trades.
+
+    Does not modify any data.
+
+    Returns:
+        dict with keys:
+
+        - ``status``: "OK" or "ERRORS"
+        - ``trade_overlap_errors``: number of overlaps found
+        - ``trade_overlaps``: list of dicts with issue_type, ts_id,
+          timeframe, trade_open, trade_open_tf, prev_trade_open,
+          prev_trade_close and prev_trade_close_tf
+    """
+    func = "check_integrity_tradeseries_trade_overlaps"
+    log.info(f"{func}: checking TradeSeries bt_id={bt_id}")
+    time_overlap_check = time.perf_counter()
+    if bt_id is None:
+        all_ts = get_all_tradeseries()
+    else:
+        all_ts = get_tradeseries_by_field(field="bt_id",
+                                          value=bt_id,
+                                          include_trades=False)
+    trade_overlaps = []
+    for ts in all_ts:
+        log.debug(f"{func}: checking ts_id={ts.ts_id}")
+        ts.load_trades(start_dt=None, end_dt=None)
+        last_trade = None
+        last_close_tf = None
+        for t in ts.trades:
+            # Capture the parent timeframe bars that we open and close in
+            open_tf = this_candle_start(dt=t.open_dt,
+                                        timeframe=ts.timeframe)
+            close_tf = this_candle_start(dt=t.close_dt,
+                                         timeframe=ts.timeframe)
+            # Opening in the same bar the prior Trade closed in is not
+            # expected
+            if last_trade is not None and open_tf == last_close_tf:
+                issue = {"issue_type": "Trade timeframe bar overlap",
+                         "ts_id": ts.ts_id,
+                         "timeframe": ts.timeframe,
+                         "trade_open": str(t.open_dt),
+                         "trade_open_tf": str(open_tf),
+                         "prev_trade_open": str(last_trade.open_dt),
+                         "prev_trade_close": str(last_trade.close_dt),
+                         "prev_trade_close_tf": str(last_close_tf),
+                         }
+                log.warning(f"Trade timeframe bar overlap found: {issue}")
+                trade_overlaps.append(issue)
+            last_trade = t
+            last_close_tf = close_tf
+        # Reclaim memory
+        ts.trades.clear()
+
+    log.info(
+        f"{func}: elapsed "
+        f"{time.perf_counter() - time_overlap_check:.6f}s"
+    )
+    return {
+        "status": "ERRORS" if trade_overlaps else "OK",
+        "trade_overlap_errors": len(trade_overlaps),
+        "trade_overlaps": trade_overlaps,
+    }
+
+
 def check_integrity_multiday_trades(
         collection: str = COLLECTIONS["trades"],
         bt_id: str = None,
@@ -2193,74 +2264,12 @@ def review_tradeseries(symbol: str = "ES",
                        bt_id: str = None,
                        include_trades: bool = False,
                        pretty: bool = False,
-                       check_integrity: bool = False,
                        ):
     """Provide aggregate summary data about tradeseries in central storage.
 
     Optionally filters by bt_id.  Earliest start_dt and latest end_dt
     are returned as strings.  pretty=True returns a formatted string.
-    Integrity checks include all stored Trades, even outside series dates.
     """
-    if check_integrity:
-        if bt_id is None:
-            print("Fetching all TradeSeries from storage")
-            all_ts = get_all_tradeseries()
-        else:
-            print(f"Fetching all TradeSeries for {bt_id} from storage")
-            all_ts = get_tradeseries_by_field(field="bt_id",
-                                              value=bt_id,
-                                              include_trades=False)
-        print("Loading all Trades into TradeSeries and checking for issues")
-        bar_total = len(all_ts)
-        bar = None
-        if bar_total > 0:
-            bar = ProgBar(total=bar_total,
-                          desc="checked")
-        # Loop through all TradeSeries/Trades, noting any issues found
-        trade_overlaps = []
-        for i, ts in enumerate(all_ts):
-            ts.load_trades(start_dt=None, end_dt=None)
-            last_trade = None
-            last_close_tf = None
-            for t in ts.trades:
-                # Capture the parent timeframe bars that we open and close in
-                open_tf = this_candle_start(dt=t.open_dt,
-                                            timeframe=ts.timeframe)
-                close_tf = this_candle_start(dt=t.close_dt,
-                                             timeframe=ts.timeframe)
-                if last_trade is not None:
-                    # Check if we opened in the same timeframe bar as the
-                    # prior Trade closed in (not expected)
-                    if open_tf == last_close_tf:
-                        issue = {"issue_type": "Trade timeframe bar overlap",
-                                 "ts_id": ts.ts_id,
-                                 "timeframe": ts.timeframe,
-                                 "trade_open": str(t.open_dt),
-                                 "trade_open_tf": str(open_tf),
-                                 "prev_trade_open": str(last_trade.open_dt),
-                                 "prev_trade_close": str(last_trade.close_dt),
-                                 "prev_trade_close_tf": str(last_close_tf),
-                                 }
-                        trade_overlaps.append(issue)
-                # Config last vars with current values for next Trade in loop
-                last_trade = t
-                last_close_tf = close_tf
-            if bar is not None:
-                bar.update(i + 1)
-            # Reclaim memory
-            ts.trades.clear()
-        if bar is not None:
-            bar.finish()
-        # Finalize integrity status
-        if len(trade_overlaps) > 0:
-            status = "ERRORS"
-            issues = {"trade_overlaps": trade_overlaps}
-        else:
-            status = "OK"
-            issues = None
-        integrity = {"status": status, "issues": issues}
-    else:
-        integrity = {"status": None, "issues": None}
     # Standard review shows key details of TradeSeries and optionally Trades
     review = dhm.review_tradeseries(symbol=symbol,
                                     collection=collection,
@@ -2271,7 +2280,7 @@ def review_tradeseries(symbol: str = "ES",
             ts["trades"] = review_trades(symbol=symbol,
                                          bt_id=ts["_id"]["bt_id"],
                                          )
-    result = {"integrity": integrity, "review": review}
+    result = {"review": review}
     if pretty:
         result = json.dumps(result,
                             indent=4,
