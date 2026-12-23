@@ -16,7 +16,6 @@ import time
 from collections import Counter, defaultdict, namedtuple
 from datetime import datetime as dt
 from datetime import timedelta
-from copy import deepcopy
 import logging
 from pathlib import Path
 from typing import Generator
@@ -1191,37 +1190,99 @@ def check_integrity_future_datetimes():
     }
 
 
-def check_integrity_no_test_orphans():
-    """Identify documents with TEST or DELETEME in their name attribute.
+TEST_OBJECT_MARKER_REGEX = "TEST|DELETEME"
 
-    Dynamically checks all collections in MongoDB for documents where
-    the name field contains 'TEST' or 'DELETEME'.  These strings
-    indicate leftover unit test objects that must not persist in any
-    non-test environment.  Does not modify any data.
+
+def check_integrity_no_test_orphans(ignore: list = None,
+                                    bt_id: str = None,
+                                    ts_id: str = None,
+                                    ):
+    """Identify leftover unit test objects with TEST or DELETEME markers.
+
+    Dynamically checks all collections in MongoDB for documents where the
+    name field contains 'TEST' or 'DELETEME'.  These strings indicate
+    leftover unit test objects that must not persist in any non-test
+    environment.  Trades, TradeSeries and Backtests with no name are
+    instead flagged when their ts_id or bt_id carries a marker.
+
+    ignore is a list of strings; a document whose name, ts_id or bt_id
+    contains any of them is not flagged.  Optionally restricts the check
+    to the Trades, TradeSeries and Backtests of one bt_id or one ts_id (not
+    both); all other collections are skipped, as are Backtests when
+    restricting by ts_id since they have none.
+
+    Does not modify any data.
 
     Returns:
-        dict: Results with keys status, total_issues,
-        and issues_by_collection.
+        dict: Results with keys status, total_issues, and
+        issues_by_collection.  Each issue holds collection, name and _id,
+        plus ts_id and bt_id for Trades, TradeSeries and Backtests.
     """
+    func = "check_integrity_no_test_orphans"
+    if bt_id is not None and ts_id is not None:
+        log.critical(f"{func}: supports bt_id or ts_id, not both. "
+                     f"ts_id={ts_id} bt_id={bt_id}")
+        raise ValueError("Integrity check supports bt_id or ts_id, not "
+                         f"both!  We got ts_id={ts_id} bt_id={bt_id}")
+    log.info(f"{func}: checking all collections bt_id={bt_id} "
+             f"ts_id={ts_id} ignore={ignore}")
+    time_orphan_check = time.perf_counter()
+    if ignore is None:
+        ignore = []
+    scope = {}
+    if bt_id is not None:
+        scope["bt_id"] = bt_id
+    if ts_id is not None:
+        scope["ts_id"] = ts_id
+    id_collections = [COLLECTIONS["trades"],
+                      COLLECTIONS["tradeseries"],
+                      COLLECTIONS["backtests"]]
+    marker = re.compile(TEST_OBJECT_MARKER_REGEX)
     issues_by_collection = {}
     total_issues = 0
 
     for coll in list_mongo_collections():
-        docs = dhm.find_documents_by_field_regex(
-            collection=coll, field="name", regex="TEST|DELETEME",
+        has_ids = coll in id_collections
+        if scope and (not has_ids or (
+                coll == COLLECTIONS["backtests"] and ts_id is not None)):
+            continue
+        fields = ["name", "ts_id", "bt_id"] if has_ids else ["name"]
+        docs = dhm.find_documents_by_fields_regex(
+            collection=coll, fields=fields, regex=TEST_OBJECT_MARKER_REGEX,
+            match_values=scope,
         )
-        if docs:
-            found = [
-                {
-                    "collection": coll,
-                    "name": doc.get("name"),
-                    "_id": str(doc.get("_id")),
-                }
-                for doc in docs
+        found = []
+        for doc in docs:
+            name = doc.get("name")
+            identifiers = [
+                value for value in (name, doc.get("ts_id"), doc.get("bt_id"))
+                if isinstance(value, str)
             ]
+            if any(part in value for part in ignore for value in identifiers):
+                continue
+            if isinstance(name, str) and name:
+                flagged = marker.search(name) is not None
+            else:
+                flagged = any(marker.search(value) for value in identifiers)
+            if not flagged:
+                continue
+            issue = {
+                "collection": coll,
+                "name": name,
+                "_id": str(doc.get("_id")),
+            }
+            if has_ids:
+                issue["ts_id"] = doc.get("ts_id")
+                issue["bt_id"] = doc.get("bt_id")
+            log.warning(f"Orphaned test object found in storage: {issue}")
+            found.append(issue)
+        if found:
             issues_by_collection[coll] = found
             total_issues += len(found)
 
+    log.info(
+        f"{func}: elapsed {time.perf_counter() - time_orphan_check:.6f}s"
+    )
     status = "OK" if total_issues == 0 else "ERRORS"
     return {
         "status": status,
@@ -1900,12 +1961,6 @@ def review_trades(symbol: str = "ES",
                   bt_id: str = None,
                   ts_id: str = None,
                   include_epochs: bool = False,
-                  check_integrity: bool = False,
-                  show_progress: bool = False,
-                  orphan_ok: list = None,
-                  list_issues: bool = False,
-                  out_path: str = None,
-                  out_file: str = "backtests_integrity_results.json",
                   pretty: bool = False,
                   ):
     """Provide aggregate summary data about trades in central storage.
@@ -1916,8 +1971,6 @@ def review_trades(symbol: str = "ES",
     pretty=True returns in a print friendly, multiline, indended string
     format.
     """
-    if orphan_ok is None:
-        orphan_ok = []
     review = dhm.review_trades(symbol=symbol,
                                collection=collection,
                                bt_id=bt_id,
@@ -1930,153 +1983,7 @@ def review_trades(symbol: str = "ES",
             t.pop("earliest_epoch")
             t.pop("latest_epoch")
 
-    if check_integrity:
-        log_say("Checking integrity for all Backtests in storage")
-        time_full = OperationTimer(
-            name="backtests_integrity check full run timer")
-
-        # Get all TradeSeries in storage to check for orphaned test objects
-        if bt_id is None and ts_id is None:
-            all_ts = get_all_tradeseries()
-        elif bt_id is not None and ts_id is None:
-            all_ts = get_tradeseries_by_field(field="bt_id",
-                                              value=bt_id,
-                                              include_trades=False)
-        elif bt_id is None and ts_id is not None:
-            all_ts = get_tradeseries_by_field(field="ts_id",
-                                              value=ts_id,
-                                              include_trades=False)
-        else:
-            raise ValueError("Integrity check supports bt_id or ts_id, not "
-                             f"both!  We got ts_id={ts_id} bt_id={bt_id}")
-
-        # Get Trades directly from storage for integrity checks
-        if bt_id is None and ts_id is None:
-            all_trades = get_all_trades()
-        elif bt_id is not None and ts_id is None:
-            all_trades = get_trades_by_field(field="bt_id",
-                                             values=bt_id)
-        elif bt_id is None and ts_id is not None:
-            all_trades = get_trades_by_field(field="ts_id",
-                                             values=ts_id)
-        else:
-            raise ValueError("Integrity check supports bt_id or ts_id, not "
-                             f"both!  We got ts_id={ts_id} bt_id={bt_id}")
-        orphaned_test_objects = []
-
-        def contains_test_marker(value):
-            """Check for substrings only used in unit test objects."""
-            if value is None:
-                return False
-            check = str(value)
-            return "DELETEME" in check or "TEST" in check
-
-        def append_orphaned(object_type, name, this_ts_id, this_bt_id, ignore):
-            """Detect and flag any orphaned test objects."""
-            # Toss any None fields, they just add complexity and won't match
-            check_against = [
-                s for s in [name, this_ts_id, this_bt_id] if s is not None
-                ]
-            # Do nothing if any fields match an ignore string
-            for i in ignore:
-                for s in check_against:
-                    if i in s:
-                        return False
-            # Check remaining fields for test markers, flagging orphan if found
-            for s in check_against:
-                if contains_test_marker(s):
-                    orphaned_test_objects.append({
-                        "issue_type": "orphaned_test_objects",
-                        "object_type": object_type,
-                        "name": name,
-                        "ts_id": this_ts_id,
-                        "bt_id": this_bt_id,
-                        })
-                return True
-            return False
-
-        # Check backtests for orphaned test objects
-        if bt_id is None:
-            all_backtests = get_all_backtests()
-        else:
-            all_backtests = get_backtests_by_field(field="bt_id",
-                                                   value=bt_id)
-        for b in all_backtests:
-            append_orphaned(object_type="backtest",
-                            name=b.get("name"),
-                            this_ts_id=None,
-                            this_bt_id=b.get("bt_id"),
-                            ignore=orphan_ok)
-
-        # Start a progress bar for TradeSeries orphan checks
-        bar_total = len(all_ts)
-        pbar = start_progbar(show_progress, bar_total,
-                             "TradeSeries checked")
-
-        # Loop through all TradeSeries, checking orphaned test objects only
-        for i, x in enumerate(all_ts):
-            log.info("Checking stored TradeSeries integrity "
-                     f"for ts_id={x.ts_id}")
-            update_progbar(pbar, i, bar_total)
-            append_orphaned(object_type="tradeseries",
-                            name=x.name,
-                            this_ts_id=x.ts_id,
-                            this_bt_id=x.bt_id,
-                            ignore=orphan_ok)
-
-        finish_progbar(pbar)
-
-        # Start a progress bar for Trade integrity checks
-        bar_total = len(all_trades)
-        pbar = start_progbar(show_progress, bar_total,
-                             "Trades checked")
-
-        # Loop through Trades for orphan integrity checks
-        for i, t in enumerate(all_trades):
-            update_progbar(pbar, i, bar_total)
-            append_orphaned(object_type="trade",
-                            name=t.name,
-                            this_ts_id=t.ts_id,
-                            this_bt_id=t.bt_id,
-                            ignore=orphan_ok)
-        finish_progbar(pbar)
-
-        # Output findings
-        status = "OK"
-        issues = []
-        if len(orphaned_test_objects) > 0:
-            status = "ERRORS"
-            issues.append(
-                f"{len(orphaned_test_objects)} orphaned_test_objects "
-                "errors found"
-            )
-        if len(issues) == 0:
-            issues = None
-        integrity = {"status": status,
-                     "issues": issues,
-                     "orphaned_test_objects_errors": len(
-                         orphaned_test_objects),
-                     }
-        if list_issues:
-            integrity["orphaned_test_objects"] = orphaned_test_objects
-        time_full.stop()
-        print(time_full.summary())
-    else:
-        integrity = {"status": "integrity checks were not run"}
-
-    result = {"integrity": integrity, "review": review}
-    if out_path is not None:
-        # Write result and any issues found to disk
-        filename = Path(out_path) / out_file
-        blob = deepcopy(result)
-        # Add issue details for disk output if not already included
-        if not list_issues:
-            blob["integrity"]["orphaned_test_objects"] = (
-                orphaned_test_objects)
-        with open(filename, "w") as f:
-            f.write(json.dumps(blob))
-        log_say(f"Wrote integrity results and issues to {filename}")
-
+    result = {"review": review}
     if pretty:
         return json.dumps(result,
                           indent=4,

@@ -13,6 +13,7 @@ from dhtrader import (
     Backtest,
     bulk_upsert_documents,
     check_integrity_multiday_trades,
+    check_integrity_no_test_orphans,
     check_integrity_unclosed_trades,
     COLLECTIONS,
     COLL_PATTERNS,
@@ -27,7 +28,6 @@ from dhtrader import (
     get_tradeseries_by_field,
     list_custom_documents,
     review_custom_documents,
-    review_trades,
     review_tradeseries,
     store_backtests,
     store_custom_documents,
@@ -414,7 +414,7 @@ def test_Backtest_TradeSeries_and_Trade_integrity_checks(
 
     Storage Usage: store_tradeseries, store_backtests, store_trades,
     get_tradeseries_by_field, get_trades_by_field, review_tradeseries,
-    review_trades.
+    check_integrity_no_test_orphans.
     """
     bt = "DELETEME_DHSTORE_TESTS"
 
@@ -455,12 +455,10 @@ def test_Backtest_TradeSeries_and_Trade_integrity_checks(
     assert r["integrity"]["status"] == "OK"
     assert r["integrity"]["issues"] is None
 
-    # Confirm Trade storage integrity check against bt_id passes, ignoring
-    # test bt for orphan checks
-    r = review_trades(bt_id=bt, check_integrity=True, orphan_ok=[bt])
-    print(r)
-    assert r["integrity"]["status"] == "OK"
-    assert r["integrity"]["issues"] is None
+    # Confirm orphan check against bt_id passes, ignoring test bt
+    r = check_integrity_no_test_orphans(bt_id=bt, ignore=[bt])
+    assert r["status"] == "OK"
+    assert r["issues_by_collection"] == {}
 
     # Clean from storage and verify gone
     ts_good.delete_from_storage(include_trades=True)
@@ -702,15 +700,15 @@ def test_Backtest_TradeSeries_and_Trade_integrity_checks(
     bt_orphan.tradeseries = [ts_orphan]
     store_backtests([bt_orphan])
     store_tradeseries(bt_orphan.tradeseries, include_trades=True)
-    r = review_trades(bt_id=bt,
-                      check_integrity=True,
-                      list_issues=True)
-    assert r["integrity"]["status"] == "ERRORS"
-    assert r["integrity"]["orphaned_test_objects_errors"] >= 3
-    issue_types = {
-        x["object_type"] for x in r["integrity"]["orphaned_test_objects"]
-    }
-    assert {"backtest", "tradeseries", "trade"}.issubset(issue_types)
+    r = check_integrity_no_test_orphans(bt_id=bt)
+    assert r["status"] == "ERRORS"
+    assert r["total_issues"] >= 3
+    assert {"backtests", "tradeseries", "trades"}.issubset(
+        r["issues_by_collection"]
+    )
+    # The ignore list passes the same objects
+    r = check_integrity_no_test_orphans(bt_id=bt, ignore=[bt, "DELETEME"])
+    assert r["status"] == "OK"
     clear_storage_by_name(orphan_backtest_name)
     clear_storage_by_name(orphan_ts_name)
     clear_storage_by_name(orphan_trade_name)
@@ -777,9 +775,9 @@ def test_Backtest_TradeSeries_and_Trade_integrity_checks(
     assert len(stored) == 1
     assert stored[0].uniq_id == t_dupe.uniq_id
     assert stored[0].name == duplicate_trade_name
-    r = review_trades(bt_id=bt, check_integrity=True, orphan_ok=[bt])
-    assert r["integrity"]["status"] == "OK"
-    assert r["integrity"]["issues"] is None
+    r = check_integrity_no_test_orphans(bt_id=bt, ignore=[bt])
+    assert r["status"] == "OK"
+    assert r["issues_by_collection"] == {}
     # Clean from storage and verify gone
     ts_fail.delete_from_storage(include_trades=True)
     stored = get_tradeseries_by_field(field="bt_id", value=bt)

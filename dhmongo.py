@@ -538,31 +538,44 @@ def review_unique_field(collection: str,
     }
 
 
-def find_documents_by_field_regex(collection: str,
-                                  field: str,
-                                  regex: str,
-                                  ) -> list:
-    """Return documents (_id and field only) whose field matches regex.
+def find_documents_by_fields_regex(collection: str,
+                                   fields: list,
+                                   regex: str,
+                                   match_values: dict = None,
+                                   return_fields: list = None,
+                                   ) -> list:
+    """Return documents where any of fields matches regex, once each.
 
-    Matches are found from the distinct values of field, which an index
-    on the field answers without scanning documents.  Only the matching
-    documents are then fetched.  If the distinct values are too many to
-    return in one reply, the regex is applied by the database instead.
-    Non-string values never match.
+    Documents carry _id plus the fields and return_fields.  match_values
+    is an optional dict of field: value that every returned document must
+    also equal.
+
+    Matches are found from the distinct values of each field, which an
+    index on the field answers without scanning documents.  Only the
+    matching documents are then fetched.  If the distinct values are too
+    many to return in one reply, the regex is applied by the database
+    instead.  Non-string values never match.
     """
     c = db[collection]
-    projection = {field: 1}
-    try:
-        pattern = re.compile(regex)
-        matching_values = [
-            value for value in c.distinct(field)
-            if isinstance(value, str) and pattern.search(value)
-        ]
-    except OperationFailure:
-        return list(c.find({field: {"$regex": regex}}, projection))
-    if not matching_values:
-        return []
-    return list(c.find({field: {"$in": matching_values}}, projection))
+    base = dict(match_values) if match_values else {}
+    projection = {name: 1 for name in list(fields) + list(return_fields or [])}
+    pattern = re.compile(regex)
+    found = {}
+    for field in fields:
+        try:
+            matching_values = [
+                value for value in c.distinct(field, base)
+                if isinstance(value, str) and pattern.search(value)
+            ]
+            if not matching_values:
+                continue
+            condition = {field: {"$in": matching_values}}
+        except OperationFailure:
+            condition = {field: {"$regex": regex}}
+        query = {"$and": [base, condition]} if base else condition
+        for doc in c.find(query, projection):
+            found[doc["_id"]] = doc
+    return list(found.values())
 
 
 def find_documents_above_values(collection: str,

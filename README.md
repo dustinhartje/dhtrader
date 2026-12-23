@@ -195,6 +195,13 @@ quality:
   `invalid_multiday_trades`, and `multidays`.
 - **`check_integrity_no_nameless_objects()`** — finds documents without a valid
   `name` field across all managed collections.
+- **`check_integrity_no_test_orphans(ignore, bt_id, ts_id)`** — finds leftover
+  unit test objects whose `name` contains `TEST` or `DELETEME` across all
+  collections. Trades, TradeSeries and Backtests with no name are flagged by
+  their `ts_id` / `bt_id` instead. Documents whose name, `ts_id` or `bt_id`
+  contains any `ignore` string are skipped. Optionally limited to one `bt_id`
+  or `ts_id` (not both), which checks only those three collections. Returns a
+  dict with `status`, `total_issues`, and `issues_by_collection`.
 - **`check_integrity_unclosed_trades(collection, bt_id, ts_id, ignore)`** —
   finds stored Trades with no `close_dt`, optionally for one `bt_id` or
   `ts_id`. Trades whose `ts_id` contains any `ignore` string are skipped.
