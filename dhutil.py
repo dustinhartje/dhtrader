@@ -7,6 +7,7 @@ and persistence.
 """
 from datetime import timedelta, datetime as dt
 import csv
+import logging
 import sys
 from tabulate import tabulate
 from .dhtypes import Candle
@@ -15,6 +16,9 @@ from .dhstore import (
     review_candles, store_candle)
 from .dhcommon import (
     dt_as_dt, dt_as_str, dt_to_epoch, timeframe_delta, DEFAULT_OBJ_NAME)
+
+log = logging.getLogger("dhutil")
+log.addHandler(logging.NullHandler())
 
 
 def generate_zero_volume_candle(c_datetime,
@@ -102,7 +106,9 @@ def remediate_candle_gaps(timeframe: str = "1m",
     if timeframe == "1m":
         delta = timedelta(minutes=1)
     else:
-        raise ValueError("timeframe: {timeframe} is not currently supported")
+        log.critical(f"remediate_candle_gaps: timeframe: {timeframe} is not "
+                     f"currently supported")
+        raise ValueError(f"timeframe: {timeframe} is not currently supported")
     if isinstance(symbol, str):
         symbol = get_symbol_by_ticker(ticker=symbol)
     print(f"Remediating {timeframe} Candle Gaps for {symbol.ticker}")
@@ -117,6 +123,17 @@ def remediate_candle_gaps(timeframe: str = "1m",
                                      end_dt=end_dt,
                                      )
     print("Review complete, beginning remediation operations")
+    # With candles stored, return_detail=True always includes
+    # "missing_candles_by_date", and it is simply empty when no gaps are
+    # found. The key is absent only when the check could not run, such as
+    # when no candles are stored, so remediation cannot proceed and the
+    # error is raised.
+    if "missing_candles_by_date" not in review:
+        err_msg = review.get("err_msg", "gap detail was not returned")
+        log.critical(f"remediate_candle_gaps: cannot remediate "
+                     f"{symbol.ticker} {timeframe}: {err_msg}")
+        raise ValueError(f"Cannot remediate {symbol.ticker} {timeframe} "
+                         f"candle gaps: {err_msg}")
     missing_candles = review["missing_candles_by_date"]
     count_date = review["missing_count_by_date"]
     dates = []

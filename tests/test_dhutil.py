@@ -450,3 +450,22 @@ def test_remediate_candle_gaps(cleanup_2099_candles):
     assert c_08.c_high == 5503.25
     assert c_08.c_low == 5503.25
     assert c_08.c_close == 5503.25
+
+
+@pytest.mark.suppress_stdout
+def test_remediate_candle_gaps_rejects_unsupported_timeframe():
+    """An unsupported timeframe is named in the error."""
+    with pytest.raises(ValueError, match="timeframe: 5m is not"):
+        remediate_candle_gaps(timeframe="5m")
+
+
+@pytest.mark.suppress_stdout
+def test_remediate_candle_gaps_raises_when_no_candles_stored():
+    """No stored candles raise the integrity check's message, not KeyError."""
+    no_candles = {"status": "ERRORS",
+                  "err_msg": "No candles found for ES 1m",
+                  "gap_analysis": None}
+    with patch('dhtrader.dhutil.check_integrity_candles',
+               return_value=no_candles):
+        with pytest.raises(ValueError, match="No candles found for ES 1m"):
+            remediate_candle_gaps(timeframe="1m", symbol="ES")
